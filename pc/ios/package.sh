@@ -1,13 +1,13 @@
 #!/bin/bash
-# Package the iOS 6 armv7 build into a fakesigned .ipa for jailbroken devices.
+# Package the iOS 5 armv7 build into a fakesigned .ipa for jailbroken devices.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD_DIR="$PC_DIR/build-ios6"
+BUILD_DIR="$PC_DIR/build-ios5"
 BIN="$BUILD_DIR/bin/AnimalCrossing"
 APP="$BUILD_DIR/AnimalCrossing.app"
-IPA="$BUILD_DIR/AnimalCrossing-ios6.ipa"
+IPA="$BUILD_DIR/AnimalCrossing-ios5.ipa"
 
 if [ ! -f "$BIN" ]; then
     echo "error: missing binary $BIN (build it first)" >&2

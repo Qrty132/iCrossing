@@ -47,7 +47,7 @@ set(CMAKE_OBJC_COMPILER /usr/bin/clang)
 set(PC_IOS ON CACHE BOOL "Building for iOS 6 armv7" FORCE)
 
 # --- Flags -------------------------------------------------------------------
-set(_ios6_common "-miphoneos-version-min=6.0 -DPC_IOS -DPC_USE_GLES")
+set(_ios6_common "-miphoneos-version-min=5.0 -DPC_IOS -DPC_USE_GLES")
 set(CMAKE_C_FLAGS_INIT   "${_ios6_common}")
 # Objective-C: iOS 6 runtime has no ARC weak support guarantees; shims use MRC.
 set(CMAKE_OBJC_FLAGS_INIT "${_ios6_common} -fno-objc-arc")
