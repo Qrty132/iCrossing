@@ -7,13 +7,28 @@
 	<key>CFBundleExecutable</key>
 	<string>AnimalCrossing</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.opencrossing.ac</string>
+	<string>com.epic994.icrossing</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>AnimalCrossing</string>
+	<string>iCrossing</string>
 	<key>CFBundleDisplayName</key>
-	<string>Animal Crossing</string>
+	<string>iCrossing</string>
+	<key>CFBundleGetInfoString</key>
+	<string>iCrossing by Epic994</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright (c) Epic994</string>
+	<key>CFBundleIconFiles</key>
+	<array>
+		<string>Icon.png</string>
+		<string>Icon@2x.png</string>
+		<string>Icon-72.png</string>
+		<string>Icon-72@2x.png</string>
+		<string>Icon-Small.png</string>
+		<string>Icon-Small@2x.png</string>
+		<string>Icon-Small-50.png</string>
+		<string>Icon-Small-50@2x.png</string>
+	</array>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -25,6 +25,16 @@ cp "$BIN" "$APP/AnimalCrossing"
 cp "$SCRIPT_DIR/Info.plist" "$APP/Info.plist"
 printf 'APPL????' > "$APP/PkgInfo"
 
+# App icons (iPhone/iPod/iPad, standard + Retina); listed in CFBundleIconFiles.
+for icon in Icon.png Icon@2x.png Icon-72.png Icon-72@2x.png \
+            Icon-Small.png Icon-Small@2x.png Icon-Small-50.png Icon-Small-50@2x.png; do
+    if [ ! -f "$SCRIPT_DIR/$icon" ]; then
+        echo "error: missing icon $SCRIPT_DIR/$icon" >&2
+        exit 1
+    fi
+    cp "$SCRIPT_DIR/$icon" "$APP/$icon"
+done
+
 # Optional runtime resources (only copied if present).
 if [ -d "$PC_DIR/shaders" ]; then
     mkdir -p "$APP/shaders"
