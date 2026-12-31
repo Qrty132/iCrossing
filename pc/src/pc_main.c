@@ -415,6 +415,26 @@ void pc_platform_update_window_size(void) {
      * preset as the target render resolution instead of the full drawable size.
      * In windowed mode the drawable size IS the window size, so use it directly. */
     int base_w, base_h;
+#ifdef PC_IOS
+    /* iOS is always "fullscreen" (the UIWindow fills the screen), and the
+     * default render resolution is the 640x480 preset (window_size 2). An
+     * out-of-range window_size (custom/garbage) also falls back to 640x480.
+     * The clamp below keeps it within the logical display, so smaller screens
+     * (480x320 on iPhone / iPod touch) automatically get the screen size,
+     * while the iPad 2 (1024x768) renders at 640x480. */
+    {
+        static const int presets[6][2] = {
+            {320, 240}, {480, 360}, {640, 480}, {960, 720}, {1280, 960},
+            {720, 480},
+        };
+        int ws = g_pc_settings.window_size;
+        if (ws < 0 || ws >= 6) ws = 2;
+        base_w = presets[ws][0];
+        base_h = presets[ws][1];
+        if (base_w > g_pc_window_w) base_w = g_pc_window_w;
+        if (base_h > g_pc_window_h) base_h = g_pc_window_h;
+    }
+#else
     if ((g_pc_settings.fullscreen == 1 || g_pc_settings.fullscreen == 2)
         && g_pc_settings.window_size >= 0 && g_pc_settings.window_size < 6) {
         static const int presets[6][2] = {
@@ -430,6 +450,7 @@ void pc_platform_update_window_size(void) {
         base_w = g_pc_window_w;
         base_h = g_pc_window_h;
     }
+#endif
 
     int scale = g_pc_settings.render_scale;
     if (scale <= 0 || scale > 100) scale = 100;

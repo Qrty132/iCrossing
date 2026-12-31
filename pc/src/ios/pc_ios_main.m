@@ -37,10 +37,19 @@
 #include "SDL.h"
 #include "pc_gl_ios.h"
 #include "pc_ios_touch.h"
+#include "pc_settings.h"
 
 /* Implemented by sdl_shim.m / pc_main.c */
 int SDL_SetError(const char* fmt, ...);
 int pc_game_main(int argc, char* argv[]);
+
+/* Implemented by sdl_shim_input.m (thread-safe event queue) */
+int pc_ios_push_event(const SDL_Event* event);
+
+/* Frame pacing globals (pc_main.c / pc_vi.c), driven by the fps_target setting */
+extern int  g_pc_fps_target;
+extern int  g_pc_no_framelimit;
+void pc_dynamic_fps_reset(void);
 
 #define PC_IOS_GAME_STACK_SIZE  (8u * 1024u * 1024u)  /* requirement: >= 2 MB */
 
@@ -206,9 +215,223 @@ static void pc_ios_uncaught_exception(NSException* e) {
 @end
 
 /* ------------------------------------------------------------------------
+ * PCSettingsPanelView: native UIKit settings panel (dimmed full-screen
+ * backdrop + centered card) for show_fps / msaa / fps_target / render_scale,
+ * so users do not have to edit settings.ini by hand.
+ *
+ * Runs on the main thread while the game thread keeps running. Writes are
+ * plain int stores into g_pc_settings (the same ones the in-game menu does);
+ * render_scale additionally queues an SDL_WINDOWEVENT_SIZE_CHANGED event so
+ * pc_platform_update_window_size() runs on the game thread, where it belongs.
+ * The ini is written by the controller when the panel is closed.
+ * ---------------------------------------------------------------------- */
+#define PC_SETTINGS_ROWS 4
+
+/* FPS target enum (pc_settings.h) -> Hz; same table as pc_overlay.c / pc_settings.c */
+static const int s_panel_fps_hz[7]  = {60, 50, 40, 30, 20, 0, 60};
+static const int s_panel_msaa[4]    = {0, 2, 4, 8};
+static const int s_panel_scale[4]   = {25, 50, 75, 100};
+
+@interface PCSettingsPanelView : UIView {
+    UISwitch*           _fpsSwitch;   /* owned by the view hierarchy */
+    UISegmentedControl* _msaaSeg;
+    UISegmentedControl* _fpsSeg;
+    UISegmentedControl* _scaleSeg;
+    id                  _target;      /* not retained */
+    SEL                 _action;
+}
+- (void)setTarget:(id)target action:(SEL)action;
+- (void)syncFromSettings;
+@end
+
+static UILabel* pc_panel_label(NSString* text, UIFont* font, UIColor* color, NSTextAlignment align) {
+    UILabel* l = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
+    l.text = text;
+    l.font = font;
+    l.textColor = color;
+    l.backgroundColor = [UIColor clearColor];
+    l.textAlignment = align;
+    return l;
+}
+
+/* Autoreleased segmented control; the caller adds it to a view. */
+static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* titles) {
+    UISegmentedControl* seg = [[[UISegmentedControl alloc] initWithItems:titles] autorelease];
+    seg.segmentedControlStyle = UISegmentedControlStyleBar;
+    [seg setTitleTextAttributes:[NSDictionary dictionaryWithObject:[UIFont boldSystemFontOfSize:12.0f]
+                                                            forKey:UITextAttributeFont]
+                       forState:UIControlStateNormal];
+    [seg addTarget:target action:action forControlEvents:UIControlEventValueChanged];
+    return seg;
+}
+
+@implementation PCSettingsPanelView
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    self.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.55f];   /* dims the game, swallows touches */
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    /* Card size: fits 480x320 iPhone / iPod touch (with a margin), capped on iPad. */
+    CGFloat cw = frame.size.width  - 20.0f; if (cw > 440.0f) cw = 440.0f;
+    CGFloat ch = frame.size.height - 16.0f; if (ch > 290.0f) ch = 290.0f;
+    CGFloat titleH = 34.0f, doneH = 40.0f, padB = 10.0f;
+    CGFloat rh = (ch - titleH - doneH - padB - 6.0f) / PC_SETTINGS_ROWS;
+    if (rh > 48.0f) rh = 48.0f;
+
+    UIView* card = [[UIView alloc] initWithFrame:CGRectMake(floorf((frame.size.width  - cw) * 0.5f),
+                                                            floorf((frame.size.height - ch) * 0.5f), cw, ch)];
+    card.backgroundColor = [UIColor colorWithWhite:0.10f alpha:0.92f];
+    card.layer.cornerRadius = 10.0f;
+    card.layer.borderWidth = 1.0f;
+    card.layer.borderColor = [[UIColor colorWithWhite:1.0f alpha:0.35f] CGColor];
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                            UIViewAutoresizingFlexibleTopMargin  | UIViewAutoresizingFlexibleBottomMargin;
+    [self addSubview:card];
+
+    UIFont*  labFont = [UIFont boldSystemFontOfSize:14.0f];
+    UIColor* white   = [UIColor whiteColor];
+
+    UILabel* title = pc_panel_label(@"Settings", [UIFont boldSystemFontOfSize:17.0f], white, UITextAlignmentCenter);
+    title.frame = CGRectMake(0.0f, 4.0f, cw, titleH - 4.0f);
+    [card addSubview:title];
+
+    CGFloat labW = 112.0f;
+    CGFloat ctlX = 12.0f + labW;
+    CGFloat ctlW = cw - ctlX - 12.0f;
+    CGFloat segH = 30.0f;
+    CGFloat y = titleH + 3.0f;
+
+    /* Row 0: Show FPS */
+    UILabel* l0 = pc_panel_label(@"Show FPS", labFont, white, UITextAlignmentLeft);
+    l0.frame = CGRectMake(12.0f, y, labW, rh);
+    [card addSubview:l0];
+    _fpsSwitch = [[[UISwitch alloc] initWithFrame:CGRectZero] autorelease];
+    CGSize sw = _fpsSwitch.frame.size;
+    _fpsSwitch.frame = CGRectMake(ctlX, y + floorf((rh - sw.height) * 0.5f), sw.width, sw.height);
+    [_fpsSwitch addTarget:self action:@selector(fpsSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:_fpsSwitch];
+    y += rh;
+
+    /* Row 1: MSAA (saved; takes effect on next launch) */
+    UILabel* l1 = pc_panel_label(@"MSAA (restart)", [UIFont boldSystemFontOfSize:13.0f], white, UITextAlignmentLeft);
+    l1.frame = CGRectMake(12.0f, y, labW, rh);
+    [card addSubview:l1];
+    _msaaSeg = pc_panel_segmented(self, @selector(msaaChanged:),
+                                  [NSArray arrayWithObjects:@"Off", @"2x", @"4x", @"8x", nil]);
+    _msaaSeg.frame = CGRectMake(ctlX, y + floorf((rh - segH) * 0.5f), ctlW, segH);
+    [card addSubview:_msaaSeg];
+    y += rh;
+
+    /* Row 2: FPS target (segment index == fps_target enum value) */
+    UILabel* l2 = pc_panel_label(@"FPS Target", labFont, white, UITextAlignmentLeft);
+    l2.frame = CGRectMake(12.0f, y, labW, rh);
+    [card addSubview:l2];
+    _fpsSeg = pc_panel_segmented(self, @selector(fpsTargetChanged:),
+                                 [NSArray arrayWithObjects:@"60", @"50", @"40", @"30", @"20", @"Max", @"Auto", nil]);
+    _fpsSeg.frame = CGRectMake(ctlX, y + floorf((rh - segH) * 0.5f), ctlW, segH);
+    [card addSubview:_fpsSeg];
+    y += rh;
+
+    /* Row 3: Render scale */
+    UILabel* l3 = pc_panel_label(@"Render Scale", labFont, white, UITextAlignmentLeft);
+    l3.frame = CGRectMake(12.0f, y, labW, rh);
+    [card addSubview:l3];
+    _scaleSeg = pc_panel_segmented(self, @selector(renderScaleChanged:),
+                                   [NSArray arrayWithObjects:@"25%", @"50%", @"75%", @"100%", nil]);
+    _scaleSeg.frame = CGRectMake(ctlX, y + floorf((rh - segH) * 0.5f), ctlW, segH);
+    [card addSubview:_scaleSeg];
+
+    UIButton* done = [UIButton buttonWithType:UIButtonTypeRoundedRect];
+    [done setTitle:@"Done" forState:UIControlStateNormal];
+    done.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
+    done.frame = CGRectMake(floorf((cw - 140.0f) * 0.5f), ch - doneH - padB, 140.0f, doneH);
+    [done addTarget:self action:@selector(doneTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:done];
+
+    [card release];
+    [self syncFromSettings];
+    return self;
+}
+
+- (void)setTarget:(id)target action:(SEL)action {
+    _target = target;
+    _action = action;
+}
+
+/* Reflect the live g_pc_settings values in the controls. */
+- (void)syncFromSettings {
+    int i, sel;
+
+    _fpsSwitch.on = g_pc_settings.show_fps ? YES : NO;
+
+    sel = 0;
+    for (i = 0; i < 4; i++) if (s_panel_msaa[i] == g_pc_settings.msaa) sel = i;
+    _msaaSeg.selectedSegmentIndex = sel;
+
+    sel = g_pc_settings.fps_target;
+    if (sel < 0 || sel > 6) sel = 6;
+    _fpsSeg.selectedSegmentIndex = sel;
+
+    sel = 3;
+    for (i = 0; i < 4; i++) if (s_panel_scale[i] == g_pc_settings.render_scale) sel = i;
+    _scaleSeg.selectedSegmentIndex = sel;
+}
+
+- (void)fpsSwitchChanged:(id)sender {
+    g_pc_settings.show_fps = ((UISwitch*)sender).on ? 1 : 0;
+}
+
+- (void)msaaChanged:(id)sender {
+    NSInteger i = ((UISegmentedControl*)sender).selectedSegmentIndex;
+    if (i >= 0 && i < 4) g_pc_settings.msaa = s_panel_msaa[i];   /* applied on next launch */
+}
+
+- (void)fpsTargetChanged:(id)sender {
+    NSInteger v = ((UISegmentedControl*)sender).selectedSegmentIndex;
+    if (v < 0 || v > 6) return;
+    /* Same sequence as the in-game menu's MI_FPS_TARGET. */
+    g_pc_settings.fps_target = (int)v;
+    g_pc_fps_target = s_panel_fps_hz[v];
+    g_pc_no_framelimit = (v == 5) ? 1 : 0;
+    pc_dynamic_fps_reset();
+}
+
+- (void)renderScaleChanged:(id)sender {
+    NSInteger i = ((UISegmentedControl*)sender).selectedSegmentIndex;
+    if (i < 0 || i >= 4) return;
+    g_pc_settings.render_scale = s_panel_scale[i];
+
+    /* Recompute g_pc_render_w/h on the game thread (pc_platform_poll_events
+     * handles SIZE_CHANGED with pc_platform_update_window_size()). */
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SDL_WINDOWEVENT;
+    ev.window.type = SDL_WINDOWEVENT;
+    ev.window.event = SDL_WINDOWEVENT_SIZE_CHANGED;
+    pc_ios_push_event(&ev);
+}
+
+- (void)doneTapped:(id)sender {
+    (void)sender;
+    if (_target && _action) [_target performSelector:_action withObject:self];
+}
+
+@end
+
+
+
+
+/* ------------------------------------------------------------------------
  * PCViewController: landscape only, hosts PCGLView
  * ---------------------------------------------------------------------- */
-@interface PCViewController : UIViewController
+@interface PCViewController : UIViewController {
+    PCTouchOverlayView*  _touchView;        /* owned by the view hierarchy */
+    UIButton*            _settingsButton;   /* owned by the view hierarchy */
+    PCSettingsPanelView* _settingsPanel;    /* non-nil while the panel is open */
+}
 @end
 
 @implementation PCViewController
@@ -225,9 +448,53 @@ static void pc_ios_uncaught_exception(NSException* e) {
     PCTouchOverlayView* touch = [[PCTouchOverlayView alloc] initWithFrame:v.bounds];
     touch.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [v addSubview:touch];
+    _touchView = touch;
     [touch release];
 
+    /* Small translucent "Settings" button, top center (the top corners hold
+     * the L / Z / R touch buttons). Added after the touch overlay so it gets
+     * touches first. Slightly larger on iPad. */
+    CGFloat s  = (w >= 700.0f) ? 1.4f : 1.0f;
+    CGFloat bw = 76.0f * s, bh = 26.0f * s;
+    UIButton* btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.frame = CGRectMake(floorf((w - bw) * 0.5f), 6.0f * s, bw, bh);
+    btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    btn.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.35f];
+    btn.layer.cornerRadius = 6.0f * s;
+    btn.layer.borderWidth = 1.0f;
+    btn.layer.borderColor = [[UIColor colorWithWhite:1.0f alpha:0.45f] CGColor];
+    [btn setTitle:@"Settings" forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor colorWithWhite:1.0f alpha:0.85f] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f * s];
+    [btn addTarget:self action:@selector(openSettings:) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:btn];
+    _settingsButton = btn;
+
     [v release];
+}
+
+- (void)openSettings:(id)sender {
+    (void)sender;
+    if (_settingsPanel) return;
+
+    /* A finger may still be holding a virtual button or the stick. */
+    [_touchView releaseAllKeys];
+
+    PCSettingsPanelView* p = [[PCSettingsPanelView alloc] initWithFrame:self.view.bounds];
+    [p setTarget:self action:@selector(closeSettings:)];
+    [self.view addSubview:p];
+    _settingsPanel = p;
+    [p release];
+    _settingsButton.hidden = YES;
+}
+
+- (void)closeSettings:(id)sender {
+    (void)sender;
+    if (!_settingsPanel) return;
+    [_settingsPanel removeFromSuperview];
+    _settingsPanel = nil;
+    _settingsButton.hidden = NO;
+    pc_settings_save();   /* persist to settings.ini */
 }
 
 /* iOS 6 */

@@ -1319,7 +1319,18 @@ void pc_overlay_draw(void) {
     if (g_pc_menu_open) {
         draw_menu(cw, ch, pad);
     } else if (want_fps) {
+#ifdef PC_IOS
+        /* Compact FPS/speed readout on iOS. iPad 2 (768 px tall): 16 px glyphs
+         * instead of 24 px. iPhone / iPod touch (320 px tall): the font's
+         * native 8 px glyphs (already the minimum crisp size), with half the
+         * padding so the panel is smaller than before. */
+        int fps_scale = g_pc_window_h / 384;
+        if (fps_scale < 1) fps_scale = 1;
+        if (fps_scale > 3) fps_scale = 3;
+        draw_fps(8.0f * fps_scale, 8.0f * fps_scale, 2.0f * fps_scale);
+#else
         draw_fps(cw, ch, pad);
+#endif
     }
     if (want_toast)
         draw_toast(cw, ch, pad);

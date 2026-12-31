@@ -12,25 +12,47 @@ float pc_settings_cull_limit_xz(float cull_distance, float cull_radius) {
     return t;
 }
 
-/* iPad 2 (PowerVR SGX 543): MSAA off by default to save frame time and memory. */
+/* iOS 6 (iPad 2 / iPhone / iPod touch): MSAA off, texture preload off, quiet
+ * log, FPS counter on, always fullscreen, 640x480 render preset (window_size
+ * 2; clamped to the real display in pc_platform_update_window_size). */
 #ifdef PC_IOS
-#define PC_DEFAULT_MSAA      0
-#define PC_DEFAULT_MSAA_INI  "msaa = 0\n"
+#define PC_DEFAULT_MSAA          0
+#define PC_DEFAULT_MSAA_INI      "msaa = 0\n"
+#define PC_DEFAULT_FULLSCREEN    1
+#define PC_DEFAULT_FULLSCREEN_INI "fullscreen = 1\n"
+#define PC_DEFAULT_PRELOAD       0
+#define PC_DEFAULT_PRELOAD_INI   "preload_textures = 0\n"
+#define PC_DEFAULT_VERBOSE       0
+#define PC_DEFAULT_VERBOSE_INI   "verbose = 0\n"
+#define PC_DEFAULT_SHOW_FPS      1
+#define PC_DEFAULT_SHOW_FPS_INI  "show_fps = 1\n"
+#define PC_DEFAULT_WINDOW_SIZE   2
+#define PC_DEFAULT_WINDOW_SIZE_INI "window_size = 2\n"
 #else
-#define PC_DEFAULT_MSAA      4
-#define PC_DEFAULT_MSAA_INI  "msaa = 4\n"
+#define PC_DEFAULT_MSAA          4
+#define PC_DEFAULT_MSAA_INI      "msaa = 4\n"
+#define PC_DEFAULT_FULLSCREEN    0
+#define PC_DEFAULT_FULLSCREEN_INI "fullscreen = 0\n"
+#define PC_DEFAULT_PRELOAD       2  /* preload + cache file (only acts when a texture pack exists) */
+#define PC_DEFAULT_PRELOAD_INI   "preload_textures = 2\n"
+#define PC_DEFAULT_VERBOSE       0
+#define PC_DEFAULT_VERBOSE_INI   "verbose = 1\n"
+#define PC_DEFAULT_SHOW_FPS      0
+#define PC_DEFAULT_SHOW_FPS_INI  "show_fps = 0\n"
+#define PC_DEFAULT_WINDOW_SIZE   2  /* 640x480 default (matches device screen) */
+#define PC_DEFAULT_WINDOW_SIZE_INI "# window_size = 5\n"
 #endif
 
 PCSettings g_pc_settings = {
     .window_width  = PC_SCREEN_WIDTH,
     .window_height = PC_SCREEN_HEIGHT,
-    .fullscreen    = 0,
+    .fullscreen    = PC_DEFAULT_FULLSCREEN,
     .vsync         = 0,
     .msaa          = PC_DEFAULT_MSAA,
-    .preload_textures = 2,  /* preload + cache file (only acts when a texture pack exists) */
+    .preload_textures = PC_DEFAULT_PRELOAD,
     .frameskip = 0,
-    .verbose = 0,
-    .show_fps = 0,
+    .verbose = PC_DEFAULT_VERBOSE,
+    .show_fps = PC_DEFAULT_SHOW_FPS,
     .master_volume = 100,
     .bgm_volume = 100,
     .sfx_volume = 100,
@@ -38,7 +60,7 @@ PCSettings g_pc_settings = {
     .zoom_enabled = 1,
     .fps_target    = 6,    /* dynamic default: logic stays 100%% speed, render fps floats (60 cap) */
     .render_scale  = 100,
-    .window_size   = 2,    /* 640x480 default (matches device screen) */
+    .window_size   = PC_DEFAULT_WINDOW_SIZE,
     .scale_mode    = 0,
     .dpad_as_stick  = 2,   /* auto: enable when controller has no analog stick (RG35XX SP etc.) */
     .left_deadzone  = 0,
@@ -72,7 +94,7 @@ static const char* DEFAULT_SETTINGS =
     "# window_height = 480\n"
     "\n"
     "# 0 = windowed, 1 = fullscreen, 2 = borderless fullscreen\n"
-    "fullscreen = 0\n"
+    PC_DEFAULT_FULLSCREEN_INI
     "\n"
     "# Vertical sync: 0 = off, 1 = on\n"
     "vsync = 0\n"
@@ -82,7 +104,7 @@ static const char* DEFAULT_SETTINGS =
     "\n"
     "[Enhancements]\n"
     "# Preload HD textures at startup: 0 = off (load on demand), 1 = preload, 2 = preload + cache file (fastest)\n"
-    "preload_textures = 2\n"
+    PC_DEFAULT_PRELOAD_INI
     "\n"
     "[Performance]\n"
     "# FPS target: 0=60fps, 1=50fps, 2=40fps, 3=30fps, 4=20fps, 5=unlimited, 6=dynamic\n"
@@ -94,7 +116,7 @@ static const char* DEFAULT_SETTINGS =
     "\n"
     "# Window size preset: 0=320x240, 1=480x360, 2=640x480, 3=960x720, 4=1280x960, 5=720x480, 6=custom\n"
     "# Leave commented to auto-detect from the display.\n"
-    "# window_size = 5\n"
+    PC_DEFAULT_WINDOW_SIZE_INI
     "\n"
     "# Scale mode: 0=stretch to fill screen, 1=center (letterbox)\n"
     "scale_mode = 0\n"
@@ -108,14 +130,14 @@ static const char* DEFAULT_SETTINGS =
     "\n"
     "[Gameplay]\n"
     "# Show FPS counter: 0 = off, 1 = on\n"
-    "show_fps = 0\n"
+    PC_DEFAULT_SHOW_FPS_INI
     "\n"
     "# Camera zoom (L + D-pad): 0 = off, 1 = on\n"
     "zoom_enabled = 1\n"
     "\n"
     "[Debug]\n"
     "# Verbose logging: 0 = off, 1 = on (log to console)\n"
-    "verbose = 1\n"
+    PC_DEFAULT_VERBOSE_INI
     "\n"
     "[Controls]\n"
     "# D-pad also drives main analog stick: 0 = off, 1 = on, 2 = auto (on when controller has no analog stick)\n"
@@ -373,6 +395,15 @@ static const int s_fps_target_hz[7] = {60, 50, 40, 30, 20, 0, 60}; /* 6=dynamic 
 
 void pc_settings_autodetect_resolution(void) {
     SDL_DisplayMode dm;
+
+#ifdef PC_IOS
+    /* iOS: keep the 640x480 preset (window_size = 2). The render size is
+     * clamped to the real display in pc_platform_update_window_size(), so
+     * adopting the native 1024x768 / 480x320 panel here would only raise the
+     * render resolution on the iPad 2. */
+    (void)dm;
+    return;
+#endif
 
     if (s_resolution_from_ini) return;
 
