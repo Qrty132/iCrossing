@@ -1,22 +1,53 @@
-## OpenCrossing-A30
+<p align="center">
+  <img src="pc/ios/appicon.png" width="128" height="128" alt="iCrossing app icon" />
+</p>
 
-This is a fork of [OpenCrossing-Anbernic](https://github.com/TechProGabe/OpenCrossing-Anbernic), a port of Animal Crossing for Anbernic devices. This originally did not work on the Miyoo A30 due to the device only supporting GLES 2.0, so I had Claude whip up a GLES 2.0 renderer for it, as well as throw some extra optimizations on top.  As a result, the game runs at full resolution at (mostly) 60fps on this cheap little device! By default, I have it set to 75% render scale to save some more battery, but you can bump it up in the settings (`L2`). Shadows and particles have been slightly reduced to improve performance, but only to a degree where it's hard to really notice any visual difference. 
+<h1 align="center">iCrossing</h1>
 
-The primary goal of this was to see if it was even possible, but seeing how it's fully playable I felt like sharing it with the world since I'm sure there's a handful of AC fans out there that have this device collecting dust on a shelf somewhere. 
+<p align="center">
+  A standalone native iOS 6 (<code>armv7</code>) port of <em>Animal Crossing</em> (GameCube) for iPad, iPhone, and iPod touch (including Retina displays).<br />
+  Created by <strong>Epic994</strong> · Bundle ID: <code>com.epic994.icrossing</code>
+</p>
 
-## Installation
+---
 
-Download `AnimalCrossing-ac-gc-a30` from Releases, extract to the root of your SD card and ensure you have your Animal Crossing ROM (**Only the USA disc is supported** - `GAFE01`, Rev 0) in `Roms/A30PORTS/ac-gc/rom`.  Once you're in, `L2` will open the settings menu, and pressing menu twice quits the game.
+## Features
+
+- **Native iOS 6 (`armv7`) OpenGL ES 2.0 renderer** using EAGL with an iOS-specific SDL2 shim (windowing, audio, input, and touch).
+- **Universal device support** for iPhone, iPod touch, and iPad (including Retina displays).
+- **Full on-screen GameCube controls** — main analog stick, D-pad, C-stick, A/B/X/Y, Start, L, Z, and R.
+- **Performance-first defaults** — MSAA disabled (`msaa = 0`) and a compact FPS & game speed overlay enabled by default.
+- **In-game Settings menu** for toggling graphics, frame-rate, and overlay options and persisting them to `settings.ini`.
+- **Persistent ROM lookup** across `<App>/Documents/rom/`, `/var/mobile/Media/OpenCrossing/rom/`, and `<bundle>/rom/`.
+
+## Requirements
+
+- A jailbroken iOS 6 device (`armv7`), such as an iPad 2, iPhone, or iPod touch.
+- Your own legally dumped GameCube ISO (`GAFE01.iso`). **No copyrighted game assets or ROMs are included in this repository.**
+- macOS with Xcode / `iPhoneOS6.1.sdk`, CMake, `ldid`, and `appinst` (or your preferred IPA installer).
+
+## Building & Packaging
+
+```bash
+cmake --build pc/build-ios6 -- -j8
+bash pc/ios/package.sh
+```
+
+The packaged `.ipa` is written to `pc/build-ios6/`.
+
+## Installing the ROM
+
+Place `GAFE01.iso` in either:
+- `/var/mobile/Media/OpenCrossing/rom/GAFE01.iso` (recommended so it persists across reinstalls), or
+- the app's `Documents/rom/` directory.
+
+Make sure the directory is readable by the `mobile` user.
 
 ## Credits
 
-This project would not be possible without these awesome people:
+- Forked from [**OpenCrossing-A30**](https://github.com/brendn/OpenCrossing-A30) by **brendn**.
+- Upstream lineage from [**OpenCrossing-Anbernic**](https://github.com/TechProGabe/OpenCrossing-Anbernic) by **TechProGabe** and the *Animal Crossing* decompilation community.
 
-- **[ACreTeam / ac-decomp](https://github.com/ACreTeam/ac-decomp)** — the complete C decompilation of Animal Crossing that makes any of this possible.
-- **[flyngmt/ACGC-PC-Port](https://github.com/flyngmt/ACGC-PC-Port)** — the original PC port of the decompilation (GX→OpenGL translation layer).
-- **[Dia2809's fork](https://github.com/Dia2809/ACGC-PC-Port)** — Linux support, the OpenGL ES 3 renderer, and the ARM branches OpenCrossing-Anbernic was bootstrapped from.
-- **[TechProGabe's fork](https://github.com/TechProGabe/OpenCrossing-Anbernic)** - The fork this port originated from
+## AI Disclaimer
 
-Animal Crossing is © Nintendo. This project is not affiliated with or endorsed by Nintendo, and distributes none of its assets.
-
-AI tools (Claude) were used in the porting and optimization work (platform code only, **not the decompiled game code**!).
+Parts of this port, debugging, documentation, and tooling were developed with assistance from AI coding tools.
