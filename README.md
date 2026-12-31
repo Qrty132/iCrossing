@@ -41,6 +41,8 @@ iCrossing compiles against **`iPhoneOS6.1.sdk`** while targeting **iOS 5.0+** (`
 cmake -B pc/build-ios5 -S pc -DCMAKE_TOOLCHAIN_FILE=pc/cmake/Toolchain-ios6-armv7.cmake
 cmake --build pc/build-ios5 -- -j8
 bash pc/ios/package.sh
+```
+
 
 ## Installing the ROM
 
