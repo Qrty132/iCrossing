@@ -9,6 +9,11 @@
 #include "pc_gl_compat.h"
 #include <stdarg.h>
 
+/* Performance-counter ticks -> milliseconds (diagnostic logging) */
+static double tev_ticks_ms(Uint64 ticks) {
+    return (double)ticks * 1000.0 / (double)SDL_GetPerformanceFrequency();
+}
+
 /* --- file I/O --- */
 
 static char* load_text_file(const char* path) {
@@ -835,7 +840,8 @@ static void sdc_warm_from_seed(void) {
     PCGXState* st = (PCGXState*)calloc(1, sizeof(PCGXState));
     if (!st) { fclose(f); return; }
 
-    int compiled = 0;
+    int compiled = 0, attempted = 0;
+    Uint64 t_warm0 = SDL_GetPerformanceCounter();
     for (;;) {
         ShaderKey key;
         u32 meta[2];
@@ -850,6 +856,7 @@ static void sdc_warm_from_seed(void) {
         state_from_key(&key, st);
         char* frag_src = generate_frag(st, key._pad & 1);
         if (!frag_src) continue;
+        attempted++;
         GLuint prog = 0;
         GLuint fs = compile_shader(GL_FRAGMENT_SHADER, frag_src);
         if (fs) prog = link_with_vs(fs);
@@ -859,11 +866,17 @@ static void sdc_warm_from_seed(void) {
             sdc_append(&key, prog); /* persist as driver binary for next boot */
             compiled++;
         }
+        /* Boot-time progress (stderr): shows where a long blank wait goes */
+        if (attempted % 10 == 0)
+            fprintf(stderr, "[PC/TEV] seed warm progress: %d attempted, %d ok, %.0f ms elapsed\n",
+                    attempted, compiled, tev_ticks_ms(SDL_GetPerformanceCounter() - t_warm0));
     }
     free(st);
     fclose(f);
-    if (compiled)
-        printf("[PC/TEV] Warmed %d shader(s) from seed during boot\n", compiled);
+    if (attempted)
+        fprintf(stderr, "[PC/TEV] Warmed %d/%d shader(s) from seed during boot in %.0f ms\n",
+                compiled, attempted, tev_ticks_ms(SDL_GetPerformanceCounter() - t_warm0));
+    pc_gx_diag_gl_check("tev seed warm");
 }
 
 #endif /* SHADER_DISK_CACHE */
@@ -927,6 +940,18 @@ void pc_gx_tev_shutdown(void) {
     memset(s_fallback_gens, 0, sizeof(s_fallback_gens));
 }
 
+/* Per-frame accumulator of mid-gameplay shader compile cost (diagnostics) */
+static Uint64 s_compile_ticks = 0;
+static int    s_compile_count = 0;
+
+Uint64 pc_gx_tev_take_compile_time(int* count) {
+    Uint64 t = s_compile_ticks;
+    if (count) *count = s_compile_count;
+    s_compile_ticks = 0;
+    s_compile_count = 0;
+    return t;
+}
+
 GLuint pc_gx_tev_get_shader(PCGXState* state) {
     ShaderKey key;
     build_key(state, &key);
@@ -941,12 +966,16 @@ GLuint pc_gx_tev_get_shader(PCGXState* state) {
 
     /* Cache miss: generate specialized fragment shader */
     GLuint prog = 0;
+    Uint64 t_start = SDL_GetPerformanceCounter();
+    Uint64 t_compiled = t_start, t_linked = t_start;
     char* frag_src = generate_frag(state, key._pad & 1);
     if (frag_src) {
         GLuint fs = compile_shader(GL_FRAGMENT_SHADER, frag_src);
+        t_compiled = SDL_GetPerformanceCounter();
         if (fs) {
             prog = link_with_vs(fs);
         }
+        t_linked = SDL_GetPerformanceCounter();
         if (!prog) {
             /* Compilation failed — dump source for debugging (capped: with no
              * fallback (GLES2) this retries every draw of the config) */
@@ -966,14 +995,38 @@ GLuint pc_gx_tev_get_shader(PCGXState* state) {
 #ifdef SHADER_DISK_CACHE
         sdc_append(&key, prog);
 #endif
+        Uint64 t_end = SDL_GetPerformanceCounter();
+        s_compile_ticks += t_end - t_start;
+        s_compile_count++;
         static int s_shader_count = 0;
         s_shader_count++;
-        printf("[PC/TEV] Compiled specialized shader #%d\n", s_shader_count);
+        fprintf(stderr,
+                "[PC/TEV] Compiled specialized shader #%d (gen+compile %.2f ms, link %.2f ms, total %.2f ms)\n",
+                s_shader_count, tev_ticks_ms(t_compiled - t_start),
+                tev_ticks_ms(t_linked - t_compiled), tev_ticks_ms(t_end - t_start));
+        pc_gx_diag_gl_check("tev compile/link");
         return prog;
     }
+
+    /* Failed specialization still cost time (and with no fallback it is
+     * retried on every draw of this config) */
+    s_compile_ticks += SDL_GetPerformanceCounter() - t_start;
+    s_compile_count++;
+    pc_gx_diag_gl_check("tev compile/link (failed)");
 
     /* Fall back to uber-shader */
     pc_gx_tev_last_locs = &s_fallback_locs;
     pc_gx_tev_last_gens = s_fallback_gens;
+    if (!s_fallback) {
+        /* No program at all: the caller skips glUseProgram and draws with
+         * whatever program is current (or none). Capped log. */
+        static unsigned s_zero_count = 0;
+        s_zero_count++;
+        if (s_zero_count <= 20 || (s_zero_count % 1000) == 0)
+            fprintf(stderr,
+                    "[PC/TEV] pc_gx_tev_get_shader() == 0 (occurrence %u): no specialized program and no fallback (stages=%d chans=%d, gen+compile %.2f ms, link %.2f ms)\n",
+                    s_zero_count, (int)state->num_tev_stages, (int)state->num_chans,
+                    tev_ticks_ms(t_compiled - t_start), tev_ticks_ms(t_linked - t_compiled));
+    }
     return s_fallback;
 }

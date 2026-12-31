@@ -2,7 +2,20 @@
 #include "pc_gx_internal.h"
 #include "pc_gl_compat.h"
 #include <stddef.h>
+
+/* iOS GLES (iPod touch 3G / SGX 535): dynamic GX draws use client-side vertex
+ * arrays (GL_ARRAY_BUFFER = 0, attrib pointers into g_gx.vertex_buffer)
+ * instead of a per-draw glBufferData on one VBO — per-draw VBO re-uploads
+ * triggered "SGX Hang" stalls (present ~2015ms); client arrays eliminated
+ * them. The quad index buffer stays a static element buffer. */
+#if defined(PC_IOS) && defined(PC_USE_GLES)
+#define PC_GX_CLIENT_ARRAYS 1
+#else
+#define PC_GX_CLIENT_ARRAYS 0
+#endif
+
 static GLushort quad_index_buf[(PC_GX_MAX_VERTS / 4) * 6];
+
 #include <math.h>
 #include <dolphin/gx/GXEnum.h>
 
@@ -12,6 +25,48 @@ Uint64 s_texload_time_acc = 0;     /* non-static: also written from pc_gx_textur
 
 Uint64 pc_gx_flush_time_us = 0;    /* exported for vi diagnostic */
 Uint64 pc_gx_texload_time_us = 0;
+
+/* --- Diagnostics: capped glGetError() checks, reported on stderr ---
+ * glGetError can stall a deferred-rendering driver, so nothing here runs per
+ * draw: pc_gx_diag_gl_check is for rare events (shader compiles) and has a
+ * total budget, the flush path samples, and the frame check is once per
+ * logged frame. Reports are capped so a persistent error can't flood the log.
+ * An error read here is remembered so the streaming-VBO probe (which also
+ * polls glGetError) still sees it instead of losing it. */
+#define PC_DIAG_GL_CHECK_BUDGET   500   /* pc_gx_diag_gl_check calls */
+#define PC_DIAG_GL_REPORT_CAP     50    /* total lines printed */
+static int    s_diag_gl_budget  = PC_DIAG_GL_CHECK_BUDGET;
+static int    s_diag_gl_reports = 0;
+static GLenum s_diag_gl_stashed = GL_NO_ERROR;
+
+static void pc_gx_diag_gl_read(const char* label) {
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) return;
+    if (s_diag_gl_stashed == GL_NO_ERROR) s_diag_gl_stashed = err;
+    if (s_diag_gl_reports < PC_DIAG_GL_REPORT_CAP) {
+        s_diag_gl_reports++;
+        fprintf(stderr, "[PC/GL] glGetError 0x%04X after %s%s\n", (unsigned)err, label,
+                s_diag_gl_reports == PC_DIAG_GL_REPORT_CAP ? " (report cap reached, silencing)" : "");
+    }
+}
+
+void pc_gx_diag_gl_check(const char* label) {
+    if (s_diag_gl_budget <= 0) return;
+    s_diag_gl_budget--;
+    pc_gx_diag_gl_read(label);
+}
+
+void pc_gx_diag_gl_check_frame(const char* label) {
+    pc_gx_diag_gl_read(label);
+}
+
+/* glGetError that also returns an error a diagnostic check already consumed */
+static GLenum pc_gx_take_gl_error(void) {
+    GLenum err = s_diag_gl_stashed;
+    s_diag_gl_stashed = GL_NO_ERROR;
+    GLenum cur = glGetError();
+    return err != GL_NO_ERROR ? err : cur;
+}
 
 /* Can't include GXTev.h — it uses enum types while we use u32 */
 void GXSetTevColorIn(u32 stage, u32 a, u32 b, u32 c, u32 d);
@@ -353,10 +408,19 @@ static GLsizeiptr s_attrib_base = -1;     /* attrib pointers' current base */
 static void pc_gx_set_attrib_base(GLsizeiptr first_vertex) {
     size_t stride = sizeof(PCGXVertex);
     size_t base = (size_t)first_vertex * stride;
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)(base + offsetof(PCGXVertex, position)));
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)(base + offsetof(PCGXVertex, normal)));
-    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (void*)(base + offsetof(PCGXVertex, color0)));
-    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, (void*)(base + offsetof(PCGXVertex, texcoord)));
+#if PC_GX_CLIENT_ARRAYS
+    /* Client-side arrays: pointers are real addresses into the CPU vertex
+     * buffer. GL_ARRAY_BUFFER must be 0 here or the pointers would be taken
+     * as offsets into whatever buffer is bound. */
+    #define PC_GX_ATTR_PTR(off) ((const void*)((const char*)g_gx.vertex_buffer + base + (off)))
+#else
+    #define PC_GX_ATTR_PTR(off) ((void*)(base + (off)))
+#endif
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, PC_GX_ATTR_PTR(offsetof(PCGXVertex, position)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, PC_GX_ATTR_PTR(offsetof(PCGXVertex, normal)));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, PC_GX_ATTR_PTR(offsetof(PCGXVertex, color0)));
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, PC_GX_ATTR_PTR(offsetof(PCGXVertex, texcoord)));
+    #undef PC_GX_ATTR_PTR
     s_attrib_base = first_vertex;
 }
 
@@ -380,6 +444,10 @@ void pc_gx_init(void) {
      * PC_STREAM_VBO=1. */
     if (g_pc_gles2 && getenv("PC_STREAM_VBO") == NULL)
         s_stream_vbo = 0;
+#if PC_GX_CLIENT_ARRAYS
+    s_stream_vbo = 0;  /* client arrays: no VBO upload of any kind */
+    printf("[PC/GX] client-side vertex arrays ON (iOS, no VBO uploads)\n");
+#endif
     s_stream_subdata = (getenv("PC_STREAM_SUBDATA") != NULL);
     s_strip_convert = (getenv("PC_NO_STRIP_CONVERT") == NULL);
     s_batch_cull = (getenv("PC_NO_BATCH_CULL") == NULL);
@@ -453,11 +521,16 @@ void pc_gx_init(void) {
 
     /* VAO setup: attrib pointers persist since PCGXVertex layout and VBO ID never change */
     glBindVertexArray(g_gx.vao);
+#if PC_GX_CLIENT_ARRAYS
+    /* Client-side vertex arrays: no GX VBO is bound or allocated. */
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+#else
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
 
     glBufferData(GL_ARRAY_BUFFER,
                  (s_stream_vbo ? PC_GX_STREAM_VERTS : PC_GX_MAX_VERTS) * sizeof(PCGXVertex),
                  NULL, GL_STREAM_DRAW);
+#endif
 
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -504,7 +577,20 @@ static void upload_mat3_rowmajor(GLint loc, const float* m) {
 void pc_gx_rebind_vertex_state(void) {
     if (!g_gx.vbo) return;  /* before pc_gx_init */
     glBindVertexArray(g_gx.vao);
+#if PC_GX_CLIENT_ARRAYS
+    /* Client-side arrays: never bind the GX VBO. Another component (overlay,
+     * present quad) may have left its own VBO bound, and glVertexAttribPointer
+     * captures the current GL_ARRAY_BUFFER — so bind 0 and always re-specify
+     * the client pointers (cheap; only called after overlay/present/NES). */
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_gx.ebo);
+    for (GLuint a = 0; a < 4; a++)
+        glEnableVertexAttribArray(a);
+    pc_gx_set_attrib_base(0);
+    return;
+#else
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
+#endif
     if (!g_pc_has_vao) {
         /* No VAOs: attrib state is global and another component (overlay,
          * present quad) has replaced it — re-specify GX's layout. */
@@ -1140,6 +1226,13 @@ void pc_gx_flush_vertices(void) {
 
     /* VAO/VBO stay bound from init. */
     GLsizeiptr draw_base = 0;
+#if PC_GX_CLIENT_ARRAYS
+    /* Client-side arrays: no upload at all — the attrib pointers (set at init /
+     * rebind) point straight at g_gx.vertex_buffer, which the driver reads at
+     * draw time. draw_base stays 0. If anything bound a VBO since the last
+     * rebind, the pointers would be misread as offsets, so GL_ARRAY_BUFFER is
+     * guaranteed 0 by pc_gx_rebind_vertex_state(). */
+#else
     if (s_stream_vbo) {
         /* Append at the running offset; orphan only on wrap so the driver
          * never synchronizes against in-flight draws. */
@@ -1164,6 +1257,7 @@ void pc_gx_flush_vertices(void) {
         /* Legacy: orphan + upload the whole VBO per flush */
         glBufferData(GL_ARRAY_BUFFER, count * sizeof(PCGXVertex), g_gx.vertex_buffer, GL_STREAM_DRAW);
     }
+#endif
 
     /* Upload only dirty state groups */
     if (shader) {
@@ -1461,7 +1555,47 @@ void pc_gx_flush_vertices(void) {
         }
     }
 
-    if (g_gx.current_primitive == GX_QUADS) {
+    /* Draw bounds check. A draw must have count > 0 and
+     * must not read past the vertices of this batch / the backing store:
+     *   - client arrays: the CPU vertex_buffer (PC_GX_MAX_VERTS verts)
+     *   - streaming VBO: the 128k-vert buffer
+     *   - legacy VBO:    exactly `count` verts were uploaded
+     * Quads additionally index the static quad_index_buf: the highest index
+     * touched is num_quads*4-1 and must be < count, and num_indices must fit
+     * in the index buffer. A failing draw is skipped (silently) rather than
+     * handed to the GPU. */
+    int draw_ok = 1;
+    {
+        long avail;  /* vertices valid from draw_base onward */
+        int  num_quads = (g_gx.current_primitive == GX_QUADS) ? count / 4 : 0;
+        long num_indices = (long)num_quads * 6;
+        const char* why = NULL;
+#if PC_GX_CLIENT_ARRAYS
+        avail = (long)PC_GX_MAX_VERTS - (long)draw_base;
+#else
+        avail = s_stream_vbo ? (long)PC_GX_STREAM_VERTS - (long)draw_base : (long)count;
+#endif
+        if (count <= 0)
+            why = "count <= 0";
+        else if (count > g_gx.current_vertex_idx)
+            why = "count > vertices submitted (current_vertex_idx)";
+        else if (draw_base < 0 || (long)count > avail)
+            why = "vertex range past end of vertex store";
+        else if (g_gx.current_primitive == GX_QUADS) {
+            if (num_quads <= 0)
+                why = "quad batch has < 4 vertices (index count 0)";
+            else if (num_quads * 4 > count)
+                why = "quad index reads past uploaded vertices";
+            else if (num_indices > (long)(sizeof(quad_index_buf) / sizeof(quad_index_buf[0])))
+                why = "quad index count past index buffer";
+        }
+        if (why)
+            draw_ok = 0;  /* skipped silently */
+    }
+
+    if (!draw_ok) {
+        /* fall through to state cleanup below without issuing a GL draw */
+    } else if (g_gx.current_primitive == GX_QUADS) {
         int num_quads = count / 4;
         int num_indices = num_quads * 6;
         if (draw_base == 0 || s_has_base_vertex) {
@@ -1491,14 +1625,21 @@ void pc_gx_flush_vertices(void) {
      * and drop to the legacy per-flush upload for the rest of the run. */
     if (s_stream_vbo && s_stream_probe < 2000) {
         s_stream_probe++;
-        GLenum probe_err = glGetError();
+        GLenum probe_err = pc_gx_take_gl_error();
         if (probe_err != GL_NO_ERROR) {
-            printf("[PC/GX] streaming VBO GL error 0x%04X at flush %d — using legacy path\n",
-                   (unsigned)probe_err, s_stream_probe);
+            fprintf(stderr, "[PC/GX] streaming VBO GL error 0x%04X at flush %d — using legacy path\n",
+                    (unsigned)probe_err, s_stream_probe);
             s_stream_vbo = 0;
             if (s_attrib_base != 0)
                 pc_gx_set_attrib_base(0);
         }
+    } else {
+        /* Probe finished (or streaming off): keep a sparse sample of draw
+         * errors — the first 200 flushes, then every 512th. */
+        static unsigned s_diag_flush_n = 0;
+        s_diag_flush_n++;
+        if (s_diag_flush_n <= 200 || (s_diag_flush_n & 511u) == 0)
+            pc_gx_diag_gl_read("flush draw");
     }
 
     if (g_gx.blend_mode == GX_BM_SUBTRACT)

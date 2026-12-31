@@ -57,7 +57,8 @@ void pc_gl_compat_init(void) {
                 GLAD_GL_OES_vertex_array_object = 0;
         }
 
-        if (GLAD_GL_OES_vertex_array_object && glad_glBindVertexArrayOES) {
+        if (GLAD_GL_OES_vertex_array_object && glad_glGenVertexArraysOES &&
+            glad_glBindVertexArrayOES && glad_glDeleteVertexArraysOES) {
             glad_glGenVertexArrays = glad_glGenVertexArraysOES;
             glad_glBindVertexArray = glad_glBindVertexArrayOES;
             glad_glDeleteVertexArrays = glad_glDeleteVertexArraysOES;
@@ -281,6 +282,12 @@ void pc_gl_draw_tex_quad(GLuint tex, float x, float y, float w, float h,
 
     if (g_pc_has_vao) glBindVertexArray(s_q_vao);
     glBindBuffer(GL_ARRAY_BUFFER, s_q_vbo);
+#if defined(PC_IOS) && defined(PC_USE_GLES)
+    /* iOS GLES (iPod touch 3G / SGX 535 GPU hang workaround): orphan the
+     * buffer storage before every upload so the driver never has to sync
+     * against an in-flight draw still reading the old contents. */
+    glBufferData(GL_ARRAY_BUFFER, sizeof(v), NULL, GL_STREAM_DRAW);
+#endif
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);
     if (!g_pc_has_vao) {
         glEnableVertexAttribArray(0);

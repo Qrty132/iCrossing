@@ -1059,6 +1059,12 @@ static void ov_flush_verts(void) {
             pc_gl_rotate_clip(&ov_verts[i].x, &ov_verts[i].y);
     }
     glBindBuffer(GL_ARRAY_BUFFER, ov_vbo);
+#if defined(PC_IOS) && defined(PC_USE_GLES)
+    /* iOS GLES (iPod touch 3G / SGX 535 GPU hang workaround): orphan the
+     * buffer storage before every upload (full OV_MAX_VERTS size, matching
+     * the init allocation). */
+    glBufferData(GL_ARRAY_BUFFER, OV_MAX_VERTS * sizeof(OvVtx), NULL, GL_STREAM_DRAW);
+#endif
     glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(ov_nv * sizeof(OvVtx)), ov_verts);
     if (!g_pc_has_vao) {
         glEnableVertexAttribArray(0);
