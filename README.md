@@ -67,3 +67,10 @@ Parts of this port, debugging, documentation, and tooling were developed with as
 - [ ] Remove temporary/excessive debug logging (`ac_debug.log` / `stderr` diagnostics and always-on frame profiling)
 - [ ] Add Deluxe features
 - [ ] Add a button to clear the shader cache (`shader_cache.bin`)
+
+## Game Data Requirements
+
+Before launching the app, place your own legally obtained backup of *Animal Crossing* (`GAFE01.iso`) inside the app's `Documents/rom/` folder.
+
+- **iOS:** Copy `GAFE01.iso` into the app container's `Documents/rom/` directory (e.g., via Files, iTunes/Finder File Sharing, or SSH/SFTP on jailbroken devices).
+- **Filename:** Make sure the file is named exactly `GAFE01.iso` and is not nested inside an extra subfolder.
