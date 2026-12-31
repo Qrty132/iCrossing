@@ -5,7 +5,7 @@
 <h1 align="center">iCrossing</h1>
 
 <p align="center">
-  A standalone native iOS 6 (<code>armv7</code>) port of <em>Animal Crossing</em> (GameCube) for iPad, iPhone, and iPod touch (including Retina displays).<br />
+  A standalone native iOS 5 (<code>armv7</code>) port of <em>Animal Crossing</em> (GameCube) for iPad, iPhone, and iPod touch (including Retina displays).<br />
   Created by <strong>Epic994</strong> · Bundle ID: <code>com.epic994.icrossing</code>
 </p>
 
@@ -13,7 +13,7 @@
 
 ## Features
 
-- **Native iOS 6 (`armv7`) OpenGL ES 2.0 renderer** using EAGL with an iOS-specific SDL2 shim (windowing, audio, input, and touch).
+- **Native iOS 5 (`armv7`) OpenGL ES 2.0 renderer** using EAGL with an iOS-specific SDL2 shim (windowing, audio, input, and touch).
 - **Universal device support** for iPhone, iPod touch, and iPad (including Retina displays).
 - **Full on-screen GameCube controls** — main analog stick, D-pad, C-stick, A/B/X/Y, Start, L, Z, and R.
 - **Performance-first defaults** — MSAA disabled (`msaa = 0`) and a compact FPS & game speed overlay enabled by default.
@@ -22,14 +22,14 @@
 
 ## Requirements
 
-- A jailbroken iOS 6 device (`armv7`), such as an iPad 2, iPhone, or iPod touch.
+- A jailbroken iOS 5 device (`armv7`), such as an iPad 2, iPhone, or iPod touch.
 - Your own legally dumped GameCube ISO (`GAFE01.iso`). **No copyrighted game assets or ROMs are included in this repository.**
 - macOS with Xcode / `iPhoneOS6.1.sdk`, CMake, `ldid`, and `appinst` (or your preferred IPA installer).
 
 ## Building & Packaging
 
 ```bash
-cmake --build pc/build-ios6 -- -j8
+cmake --build pc/build-ios5 -- -j8
 bash pc/ios/package.sh
 ```
 
