@@ -15,11 +15,23 @@
  * to the ring radius, and snaps back to the center on release/cancel. The
  * knob offset is mapped to W/A/S/D (8-way) with a small deadzone.
  *
+ * Layout (every size scales with the screen, see -relayout):
+ *   left column   : D-pad stacked above the main stick (bottom-left)
+ *   right column  : C-stick stacked above the A/B/X/Y diamond (bottom-right)
+ *   top corners   : L (left), Z + R (right)      bottom center: Start pill
+ * The middle of the screen is left free for the game view.
+ *
  * Key mapping = the defaults in pc_keybindings.c:
  *   Joystick -> main stick (W/A/S/D)   A=Space  B=LShift  X=X  Y=Y
  *   Start=Return  Z=Z  L=Q  R=E
+ *   D-pad    -> I (up)  K (down)  J (left)  L (right)
+ *   C-stick  -> Up / Down / Left / Right arrow keys
  * The joystick drives the main stick (not the GameCube D-pad keys I/J/K/L)
  * because that is what walks the player and moves menu cursors.
+ *
+ * pc_ios_touch.h is unchanged: its _rect/_state ivars only cover the original
+ * 12 controls, so the per-control rects/state (which now include the D-pad and
+ * C-stick) live in file-level statics. Only one overlay view exists.
  *
  * Built without ARC (manual retain/release), like the other iOS files.
  */
@@ -41,32 +53,68 @@ enum {
     PCT_UP, PCT_DOWN, PCT_LEFT, PCT_RIGHT,
     PCT_A, PCT_B, PCT_X, PCT_Y,
     PCT_START, PCT_Z, PCT_L, PCT_R,
+    PCT_CORE_COUNT,                 /* the 12 controls counted in pc_ios_touch.h */
+    PCT_DPAD_UP = PCT_CORE_COUNT, PCT_DPAD_DOWN, PCT_DPAD_LEFT, PCT_DPAD_RIGHT,
+    PCT_CSTICK_UP, PCT_CSTICK_DOWN, PCT_CSTICK_LEFT, PCT_CSTICK_RIGHT,
     PCT_COUNT
 };
 
-typedef char pct_count_matches_header[(PCT_COUNT == PC_TOUCH_CONTROL_COUNT) ? 1 : -1];
+typedef char pct_count_matches_header[(PCT_CORE_COUNT == PC_TOUCH_CONTROL_COUNT) ? 1 : -1];
 
 #define PCT_FIRST_BUTTON  PCT_A     /* PCT_UP..PCT_RIGHT are the joystick's W/S/A/D outputs */
 
 static const SDL_Scancode s_scancodes[PCT_COUNT] = {
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D,
     SDL_SCANCODE_SPACE, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_X, SDL_SCANCODE_Y,
-    SDL_SCANCODE_RETURN, SDL_SCANCODE_Z, SDL_SCANCODE_Q, SDL_SCANCODE_E
+    SDL_SCANCODE_RETURN, SDL_SCANCODE_Z, SDL_SCANCODE_Q, SDL_SCANCODE_E,
+    SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L,              /* D-pad   */
+    SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT    /* C-stick */
 };
 
 static NSString* const s_labels[PCT_COUNT] = {
-    nil, nil, nil, nil,            /* D-pad arms draw arrows instead */
+    nil, nil, nil, nil,            /* joystick outputs: no button */
     @"A", @"B", @"X", @"Y",
-    @"START", @"Z", @"L", @"R"
+    @"START", @"Z", @"L", @"R",
+    nil, nil, nil, nil,            /* D-pad arms draw arrows instead */
+    nil, nil, nil, nil             /* C-stick arms draw arrows instead */
 };
 
-#define PCT_STICK_RADIUS     72.0f  /* outer ring radius; knob is clamped to this */
-#define PCT_KNOB_RADIUS      30.0f  /* inner thumb knob radius */
-#define PCT_STICK_ZONE       104.0f /* a touch beginning within this radius grabs the stick */
-#define PCT_STICK_DEADZONE   0.20f  /* fraction of ring radius with no output */
-#define PCT_STICK_AXIS_THR   0.38f  /* |component of unit vector| to count as a direction */
-#define PCT_FACE_RADIUS      38.0f
-#define PCT_HIT_SLOP       8.0f
+/* Design metrics in points for a 480x320 screen (iPhone / iPod touch).
+ * -relayout multiplies them by a scale derived from the real screen size. */
+#define PCT_REF_W             480.0f
+#define PCT_REF_H             320.0f
+#define PCT_SCALE_MIN         0.85f
+#define PCT_SCALE_MAX         1.80f
+
+#define PCT_MARGIN            12.0f  /* screen-edge margin */
+#define PCT_GAP               12.0f  /* gap between stacked control groups */
+#define PCT_STICK_R           48.0f  /* joystick ring radius; knob is clamped to this */
+#define PCT_KNOB_R            21.0f  /* joystick thumb knob radius */
+#define PCT_STICK_ZONE_EXTRA   8.0f  /* a touch beginning within ring radius + this grabs the stick */
+#define PCT_FACE_R            23.0f  /* A/B/X/Y radius */
+#define PCT_FACE_OFF          38.0f  /* A/B/X/Y distance from diamond center */
+#define PCT_ARM_R             20.0f  /* D-pad / C-stick arm radius */
+#define PCT_ARM_OFF           30.0f  /* arm distance from cross center */
+#define PCT_HIT_SLOP           6.0f  /* extra hit radius for face buttons / pills */
+#define PCT_ARM_SLOP           4.0f  /* arms are close together: small slop, diagonals still hit 2 arms */
+#define PCT_PILL_W            84.0f  /* Start */
+#define PCT_PILL_H            32.0f
+#define PCT_SHOULDER_W        68.0f  /* L / Z / R */
+#define PCT_SHOULDER_H        32.0f
+#define PCT_SHOULDER_TOP      12.0f
+
+#define PCT_STICK_DEADZONE    0.20f  /* fraction of ring radius with no output */
+#define PCT_STICK_AXIS_THR    0.38f  /* |component of unit vector| to count as a direction */
+
+/* Runtime (scaled) metrics and per-control rects / pressed state. */
+static CGFloat s_scale     = 1.0f;
+static CGFloat s_stickR    = PCT_STICK_R;
+static CGFloat s_knobR     = PCT_KNOB_R;
+static CGFloat s_stickZone = PCT_STICK_R + PCT_STICK_ZONE_EXTRA;
+static CGFloat s_hitSlop   = PCT_HIT_SLOP;
+static CGFloat s_armSlop   = PCT_ARM_SLOP;
+static CGRect  s_rect[PCT_COUNT];
+static int     s_state[PCT_COUNT];
 
 @interface PCTouchOverlayView (Private)
 - (void)relayout;
@@ -88,8 +136,8 @@ static NSString* const s_labels[PCT_COUNT] = {
         self.clearsContextBeforeDrawing = YES;
         self.contentMode = UIViewContentModeRedraw;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        memset(_state, 0, sizeof(_state));
-        memset(_rect, 0, sizeof(_rect));
+        memset(s_state, 0, sizeof(s_state));
+        memset(s_rect, 0, sizeof(s_rect));
         _stickTouch = nil;
         [self relayout];
     }
@@ -103,34 +151,69 @@ static NSString* const s_labels[PCT_COUNT] = {
 
 /* ---- layout ---------------------------------------------------------- */
 
+/* Lays out four round arms (up, down, left, right order) around center c. */
+static void pct_layout_cross(CGRect* out, CGPoint c, CGFloat off, CGFloat r) {
+    out[0] = CGRectMake(c.x - r,       c.y - off - r, r * 2, r * 2);   /* up    */
+    out[1] = CGRectMake(c.x - r,       c.y + off - r, r * 2, r * 2);   /* down  */
+    out[2] = CGRectMake(c.x - off - r, c.y - r,       r * 2, r * 2);   /* left  */
+    out[3] = CGRectMake(c.x + off - r, c.y - r,       r * 2, r * 2);   /* right */
+}
+
 - (void)relayout {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
-    CGFloat m = 28.0f;
+
+    /* One scale factor from the landscape size: 1.0 on iPhone / iPod touch
+     * (480x320, 568x320 points), clamped to 1.8 on iPad and iPad Retina
+     * (both 1024x768 points). Retina only changes pixels, not points. */
+    CGFloat lw = (w > h) ? w : h;
+    CGFloat lh = (w > h) ? h : w;
+    CGFloat sx = lw / PCT_REF_W, sy = lh / PCT_REF_H;
+    CGFloat s  = (sx < sy) ? sx : sy;
+    if (s < PCT_SCALE_MIN) s = PCT_SCALE_MIN;
+    if (s > PCT_SCALE_MAX) s = PCT_SCALE_MAX;
+    s_scale     = s;
+    s_stickR    = PCT_STICK_R * s;
+    s_knobR     = PCT_KNOB_R * s;
+    s_stickZone = s_stickR + PCT_STICK_ZONE_EXTRA * s;
+    s_hitSlop   = PCT_HIT_SLOP * s;
+    s_armSlop   = PCT_ARM_SLOP * s;
+
+    CGFloat m   = PCT_MARGIN * s;
+    CGFloat gap = PCT_GAP * s;
+    CGFloat armExtent = (PCT_ARM_OFF + PCT_ARM_R) * s;   /* cross center -> outer edge */
 
     /* Virtual joystick: bottom-left circle. PCT_UP..PCT_RIGHT have no rects;
      * they are only W/S/A/D output slots driven by the knob offset. */
-    _stickCenter = CGPointMake(m + PCT_STICK_RADIUS + 10.0f, h - m - PCT_STICK_RADIUS);
+    _stickCenter = CGPointMake(m + s_stickR + 6.0f * s, h - m - s_stickR);
     if (!_stickTouch) _stickKnob = _stickCenter;
 
+    /* D-pad: cross stacked directly above the joystick */
+    CGPoint dc = CGPointMake(_stickCenter.x, _stickCenter.y - s_stickR - gap - armExtent);
+    pct_layout_cross(&s_rect[PCT_DPAD_UP], dc, PCT_ARM_OFF * s, PCT_ARM_R * s);
+
     /* Face buttons: bottom-right diamond (A right, B bottom, X top, Y left) */
-    CGFloat r  = PCT_FACE_RADIUS;
-    CGFloat fo = 68.0f;
+    CGFloat r  = PCT_FACE_R * s;
+    CGFloat fo = PCT_FACE_OFF * s;
     CGPoint f  = CGPointMake(w - m - fo - r, h - m - fo - r);
-    _rect[PCT_A] = CGRectMake(f.x + fo - r, f.y - r,      r * 2, r * 2);
-    _rect[PCT_B] = CGRectMake(f.x - r,      f.y + fo - r, r * 2, r * 2);
-    _rect[PCT_X] = CGRectMake(f.x - r,      f.y - fo - r, r * 2, r * 2);
-    _rect[PCT_Y] = CGRectMake(f.x - fo - r, f.y - r,      r * 2, r * 2);
+    s_rect[PCT_A] = CGRectMake(f.x + fo - r, f.y - r,      r * 2, r * 2);
+    s_rect[PCT_B] = CGRectMake(f.x - r,      f.y + fo - r, r * 2, r * 2);
+    s_rect[PCT_X] = CGRectMake(f.x - r,      f.y - fo - r, r * 2, r * 2);
+    s_rect[PCT_Y] = CGRectMake(f.x - fo - r, f.y - r,      r * 2, r * 2);
+
+    /* C-stick: cross stacked directly above the face buttons */
+    CGPoint cc = CGPointMake(f.x, f.y - fo - r - gap - armExtent);
+    pct_layout_cross(&s_rect[PCT_CSTICK_UP], cc, PCT_ARM_OFF * s, PCT_ARM_R * s);
 
     /* Start: bottom-center pill */
-    CGFloat pw = 104.0f, ph = 40.0f;
-    _rect[PCT_START] = CGRectMake((w - pw) * 0.5f, h - m - ph, pw, ph);
+    CGFloat pw = PCT_PILL_W * s, ph = PCT_PILL_H * s;
+    s_rect[PCT_START] = CGRectMake((w - pw) * 0.5f, h - m - ph, pw, ph);
 
     /* Shoulders: top corners (L left, R right, Z just inside R) */
-    CGFloat sw = 84.0f, sh = 40.0f, t = 20.0f;
-    _rect[PCT_L] = CGRectMake(m, t, sw, sh);
-    _rect[PCT_R] = CGRectMake(w - m - sw, t, sw, sh);
-    _rect[PCT_Z] = CGRectMake(w - m - sw * 2 - 14.0f, t, sw, sh);
+    CGFloat sw = PCT_SHOULDER_W * s, sh = PCT_SHOULDER_H * s, t = PCT_SHOULDER_TOP * s;
+    s_rect[PCT_L] = CGRectMake(m, t, sw, sh);
+    s_rect[PCT_R] = CGRectMake(w - m - sw, t, sw, sh);
+    s_rect[PCT_Z] = CGRectMake(w - m - sw * 2 - 10.0f * s, t, sw, sh);
 }
 
 - (void)layoutSubviews {
@@ -141,13 +224,17 @@ static NSString* const s_labels[PCT_COUNT] = {
 
 /* ---- hit testing / state --------------------------------------------- */
 
+static BOOL pct_is_arm(int i) {
+    return i >= PCT_DPAD_UP && i < PCT_COUNT;
+}
+
 static BOOL pct_is_round(int i) {
-    return i >= PCT_A && i <= PCT_Y;
+    return (i >= PCT_A && i <= PCT_Y) || pct_is_arm(i);
 }
 
 /* Square covering the whole joystick (ring + stroke), for partial redraws. */
 - (CGRect)stickDirtyRect {
-    CGFloat e = PCT_STICK_RADIUS + 4.0f;
+    CGFloat e = s_stickR + 4.0f;
     return CGRectMake(_stickCenter.x - e, _stickCenter.y - e, e * 2.0f, e * 2.0f);
 }
 
@@ -174,7 +261,7 @@ static BOOL pct_is_round(int i) {
             if (t.phase != UITouchPhaseBegan) continue;
             CGPoint p = [t locationInView:self];
             CGFloat dx = p.x - _stickCenter.x, dy = p.y - _stickCenter.y;
-            if (dx * dx + dy * dy <= PCT_STICK_ZONE * PCT_STICK_ZONE) {
+            if (dx * dx + dy * dy <= s_stickZone * s_stickZone) {
                 _stickTouch = t;
                 break;
             }
@@ -186,9 +273,9 @@ static BOOL pct_is_round(int i) {
         CGPoint p = [_stickTouch locationInView:self];
         CGFloat dx = p.x - _stickCenter.x, dy = p.y - _stickCenter.y;
         CGFloat len = sqrtf(dx * dx + dy * dy);
-        if (len > PCT_STICK_RADIUS) {
-            dx *= PCT_STICK_RADIUS / len;
-            dy *= PCT_STICK_RADIUS / len;
+        if (len > s_stickR) {
+            dx *= s_stickR / len;
+            dy *= s_stickR / len;
         }
         knob = CGPointMake(_stickCenter.x + dx, _stickCenter.y + dy);
     }
@@ -206,7 +293,7 @@ static BOOL pct_is_round(int i) {
         CGFloat dx = _stickKnob.x - _stickCenter.x;
         CGFloat dy = _stickKnob.y - _stickCenter.y;
         CGFloat len = sqrtf(dx * dx + dy * dy);
-        if (_stickTouch && len >= PCT_STICK_DEADZONE * PCT_STICK_RADIUS) {
+        if (_stickTouch && len >= PCT_STICK_DEADZONE * s_stickR) {
             CGFloat nx = dx / len, ny = dy / len;
             if (ny < -PCT_STICK_AXIS_THR) want[PCT_UP]    = 1;   /* W */
             if (ny >  PCT_STICK_AXIS_THR) want[PCT_DOWN]  = 1;   /* S */
@@ -223,11 +310,11 @@ static BOOL pct_is_round(int i) {
 
         for (int i = PCT_FIRST_BUTTON; i < PCT_COUNT; i++) {
             if (pct_is_round(i)) {
-                CGFloat cx = CGRectGetMidX(_rect[i]) - p.x;
-                CGFloat cy = CGRectGetMidY(_rect[i]) - p.y;
-                CGFloat rr = PCT_FACE_RADIUS + PCT_HIT_SLOP;
+                CGFloat cx = CGRectGetMidX(s_rect[i]) - p.x;
+                CGFloat cy = CGRectGetMidY(s_rect[i]) - p.y;
+                CGFloat rr = s_rect[i].size.width * 0.5f + (pct_is_arm(i) ? s_armSlop : s_hitSlop);
                 if (cx * cx + cy * cy <= rr * rr) want[i] = 1;
-            } else if (CGRectContainsPoint(CGRectInset(_rect[i], -PCT_HIT_SLOP, -PCT_HIT_SLOP), p)) {
+            } else if (CGRectContainsPoint(CGRectInset(s_rect[i], -s_hitSlop, -s_hitSlop), p)) {
                 want[i] = 1;
             }
         }
@@ -240,8 +327,8 @@ static BOOL pct_is_round(int i) {
     [self updateStickFromTouches:touches];
     [self computeWanted:want fromTouches:touches];
     for (int i = 0; i < PCT_COUNT; i++) {
-        if (want[i] != _state[i]) {
-            _state[i] = want[i];
+        if (want[i] != s_state[i]) {
+            s_state[i] = want[i];
             pc_ios_set_key(s_scancodes[i], want[i]);
             changed = YES;
         }
@@ -258,8 +345,8 @@ static BOOL pct_is_round(int i) {
         changed = YES;
     }
     for (int i = 0; i < PCT_COUNT; i++) {
-        if (_state[i]) {
-            _state[i] = 0;
+        if (s_state[i]) {
+            s_state[i] = 0;
             pc_ios_set_key(s_scancodes[i], 0);
             changed = YES;
         }
@@ -291,27 +378,43 @@ static BOOL pct_is_round(int i) {
 
 /* ---- drawing --------------------------------------------------------- */
 
+/* Filled triangle arrow inside round arm rect r; dir 0=up 1=down 2=left 3=right. */
+static void pct_draw_arrow(CGRect r, int dir) {
+    static const CGFloat dxs[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
+    static const CGFloat dys[4] = { -1.0f, 1.0f, 0.0f, 0.0f };
+    CGFloat dx = dxs[dir], dy = dys[dir];
+    CGFloat px = -dy, py = dx;                         /* perpendicular */
+    CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+    CGFloat k  = r.size.width * 0.28f;
+    UIBezierPath* tri = [UIBezierPath bezierPath];
+    [tri moveToPoint:CGPointMake(cx + dx * k, cy + dy * k)];
+    [tri addLineToPoint:CGPointMake(cx - dx * k * 0.7f + px * k, cy - dy * k * 0.7f + py * k)];
+    [tri addLineToPoint:CGPointMake(cx - dx * k * 0.7f - px * k, cy - dy * k * 0.7f - py * k)];
+    [tri closePath];
+    [tri fill];
+}
+
 - (void)drawRect:(CGRect)dirty {
     (void)dirty;
     CGContextRef g = UIGraphicsGetCurrentContext();
     if (!g) return;
 
-    UIFont* font  = [UIFont boldSystemFontOfSize:20.0f];
-    UIFont* small = [UIFont boldSystemFontOfSize:14.0f];
-    CGContextSetLineWidth(g, 2.0f);
+    UIFont* font  = [UIFont boldSystemFontOfSize:17.0f * s_scale];
+    UIFont* small = [UIFont boldSystemFontOfSize:13.0f * s_scale];
+    CGContextSetLineWidth(g, 2.0f * (s_scale > 1.0f ? sqrtf(s_scale) : 1.0f));
 
     /* Joystick: translucent outer ring + inner thumb knob */
     {
-        CGRect ring = CGRectMake(_stickCenter.x - PCT_STICK_RADIUS, _stickCenter.y - PCT_STICK_RADIUS,
-                                 PCT_STICK_RADIUS * 2.0f, PCT_STICK_RADIUS * 2.0f);
+        CGRect ring = CGRectMake(_stickCenter.x - s_stickR, _stickCenter.y - s_stickR,
+                                 s_stickR * 2.0f, s_stickR * 2.0f);
         UIBezierPath* rp = [UIBezierPath bezierPathWithOvalInRect:ring];
         [[UIColor colorWithWhite:1.0f alpha:0.12f] setFill];
         [[UIColor colorWithWhite:1.0f alpha:0.50f] setStroke];
         [rp fill];
         [rp stroke];
 
-        CGRect knob = CGRectMake(_stickKnob.x - PCT_KNOB_RADIUS, _stickKnob.y - PCT_KNOB_RADIUS,
-                                 PCT_KNOB_RADIUS * 2.0f, PCT_KNOB_RADIUS * 2.0f);
+        CGRect knob = CGRectMake(_stickKnob.x - s_knobR, _stickKnob.y - s_knobR,
+                                 s_knobR * 2.0f, s_knobR * 2.0f);
         UIBezierPath* kp = [UIBezierPath bezierPathWithOvalInRect:knob];
         [[UIColor colorWithWhite:1.0f alpha:(_stickTouch ? 0.55f : 0.30f)] setFill];
         [[UIColor colorWithWhite:1.0f alpha:0.70f] setStroke];
@@ -320,18 +423,32 @@ static BOOL pct_is_round(int i) {
     }
 
     for (int i = PCT_FIRST_BUTTON; i < PCT_COUNT; i++) {
-        CGRect r = _rect[i];
-        CGFloat fillA = _state[i] ? 0.55f : 0.20f;
+        CGRect r = s_rect[i];
+        BOOL cstick = (i >= PCT_CSTICK_UP);
+        CGFloat fillA = s_state[i] ? 0.55f : 0.20f;
         UIBezierPath* path;
         if (pct_is_round(i)) {
             path = [UIBezierPath bezierPathWithOvalInRect:r];
         } else {
             path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:r.size.height * 0.5f];
         }
-        [[UIColor colorWithWhite:1.0f alpha:fillA] setFill];
-        [[UIColor colorWithWhite:1.0f alpha:0.55f] setStroke];
+        /* C-stick is tinted yellow (like the GameCube's) to tell it from the D-pad */
+        if (cstick) {
+            [[UIColor colorWithRed:1.0f green:0.85f blue:0.2f alpha:fillA] setFill];
+            [[UIColor colorWithRed:1.0f green:0.85f blue:0.2f alpha:0.65f] setStroke];
+        } else {
+            [[UIColor colorWithWhite:1.0f alpha:fillA] setFill];
+            [[UIColor colorWithWhite:1.0f alpha:0.55f] setStroke];
+        }
         [path fill];
         [path stroke];
+
+        if (pct_is_arm(i)) {
+            if (cstick) [[UIColor colorWithRed:1.0f green:0.9f blue:0.4f alpha:0.90f] setFill];
+            else        [[UIColor colorWithWhite:1.0f alpha:0.85f] setFill];
+            pct_draw_arrow(r, (i - PCT_DPAD_UP) & 3);
+            continue;
+        }
 
         [[UIColor colorWithWhite:1.0f alpha:0.85f] setFill];
         UIFont* f = (i == PCT_START) ? small : font;
@@ -348,4 +465,3 @@ static BOOL pct_is_round(int i) {
 @end
 
 #endif /* PC_IOS */
-
