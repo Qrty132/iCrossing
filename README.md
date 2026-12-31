@@ -26,14 +26,21 @@
 - Your own legally dumped GameCube ISO (`GAFE01.iso`). **No copyrighted game assets or ROMs are included in this repository.**
 - macOS with Xcode / `iPhoneOS6.1.sdk`, CMake, `ldid`, and `appinst` (or your preferred IPA installer).
 
-## Building & Packaging
+## Building for iOS (5.0+)
 
+iCrossing compiles against **`iPhoneOS6.1.sdk`** while targeting **iOS 5.0+** (`-miphoneos-version-min=5.0`). You do **not** need an iOS 5.x SDK.
+
+### Prerequisites
+- **macOS with Xcode Command Line Tools** (verified on AppleClang 16)
+- **CMake** (`brew install cmake`)
+- **ldid** for fake-signing the IPA (`brew install ldid`)
+- **iOS 6.1 SDK** placed at `~/theos/sdks/iPhoneOS6.1.sdk` (or set `IOS6_SDK=/path/to/iPhoneOS6.1.sdk`)
+
+### Configure, Build, and Package
 ```bash
+cmake -B pc/build-ios5 -S pc -DCMAKE_TOOLCHAIN_FILE=pc/cmake/Toolchain-ios6-armv7.cmake
 cmake --build pc/build-ios5 -- -j8
 bash pc/ios/package.sh
-```
-
-The packaged `.ipa` is written to `pc/build-ios6/`.
 
 ## Installing the ROM
 
