@@ -6,6 +6,14 @@ static void aTR0_ctrl_engineer(ACTOR* actor, GAME* game) {
     ac_p = (ACTOR*)train0->arg3;
 
     if (ac_p == NULL) {
+        /* Reuse an engineer that already exists instead of spawning another one
+         * every frame (arg3 is only set after a successful spawn). */
+        ac_p = Actor_info_fgName_search(&play->actor_info, SP_NPC_ENGINEER, ACTOR_PART_NPC);
+        if (ac_p != NULL) {
+            train0->arg3 = (int)ac_p;
+            return;
+        }
+
         if (CLIP(npc_clip)->setupActor_proc(play, SP_NPC_ENGINEER, -1, -1, -1, -1, -1, 0, 0) == TRUE) {
             train0->arg3 = (int)Actor_info_fgName_search(&play->actor_info, SP_NPC_ENGINEER, ACTOR_PART_NPC);
         }
