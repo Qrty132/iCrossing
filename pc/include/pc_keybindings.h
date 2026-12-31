@@ -1,8 +1,12 @@
 #ifndef PC_KEYBINDINGS_H
 #define PC_KEYBINDINGS_H
 
+#ifdef PC_IOS
+#include "SDL.h"
+#else
 #include <SDL2/SDL_scancode.h>
 #include <SDL2/SDL_mouse.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -10,6 +10,13 @@
 #include "pc_typing.h"
 #include "pc_gl_compat.h"
 
+#ifdef PC_IOS
+#include <mach-o/dyld.h>    /* _dyld_get_image_vmaddr_slide */
+#include <mach-o/ldsyms.h>  /* _mh_execute_header */
+#include <mach-o/loader.h>  /* mach_header, segment_command, LC_SEGMENT */
+#include <string.h>
+#endif
+
 /* prefer discrete GPU on laptops */
 #ifdef _WIN32
 __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
@@ -313,6 +320,10 @@ void pc_platform_init(void) {
                 fw, fh, SDL_GetWindowFlags(g_pc_window));
     }
 
+#ifdef PC_IOS
+    /* iOS: no GL loader. OpenGL ES 2.0 entry points are linked directly from
+     * the OpenGLES framework (see pc_gl_ios.h), so there is nothing to load. */
+#else
 #ifdef PC_USE_GLES
     if (!gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress)) {
         fprintf(stderr, "[PC] gladLoadGLES2 failed\n");
@@ -325,6 +336,7 @@ void pc_platform_init(void) {
         SDL_Quit();
         exit(1);
     }
+#endif /* PC_IOS */
 
     SDL_GL_SetSwapInterval(g_pc_settings.vsync);
 
@@ -332,6 +344,9 @@ void pc_platform_init(void) {
     fprintf(stderr, "[PC] GL Version:  %s\n", glGetString(GL_VERSION));
     fprintf(stderr, "[PC] GL Vendor:   %s\n", glGetString(GL_VENDOR));
     fprintf(stderr, "[PC] GL SL Ver:   %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
+#ifdef PC_IOS
+    pc_ios_gl_load_extensions();
+#endif
     pc_gl_compat_init();
 
     pc_platform_update_window_size();
@@ -601,7 +616,13 @@ static void pc_check_disc_or_die(void) {
 extern void ac_entry(void);
 extern int boot_main(int argc, const char** argv);
 
+#ifdef PC_IOS
+/* iOS: the real main() lives in the UIKit app delegate layer, which calls this
+ * once the app is up. Not renamed via -Dmain= so only this file is affected. */
+int pc_game_main(int argc, char* argv[]) {
+#else
 int main(int argc, char* argv[]) {
+#endif
     /* Line-buffer stdout even when redirected to log.txt: on a hard crash
      * (SIGBUS/SIGSEGV outside the recovery jmpbuf) block-buffered output is
      * lost, which previously hid everything after early init from the log. */
@@ -644,6 +665,34 @@ int main(int argc, char* argv[]) {
         IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)((char*)exe + dos->e_lfanew);
         pc_image_base = (unsigned int)(uintptr_t)exe;
         pc_image_end = pc_image_base + nt->OptionalHeader.SizeOfImage;
+    }
+#elif defined(PC_IOS)
+    {
+        /* Mach-O: walk the main executable's load commands. __PAGEZERO has
+         * vmaddr 0 / filesize 0 and is skipped (it would pull the base to 0).
+         * Everything else is offset by the ASLR slide (iOS 6 apps are PIE). */
+        const struct mach_header* mh = &_mh_execute_header;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0); /* image 0 = main exe */
+        const struct load_command* lc =
+            (const struct load_command*)((const char*)mh + sizeof(struct mach_header));
+        uintptr_t lo = (uintptr_t)-1, hi = 0;
+        for (uint32_t i = 0; i < mh->ncmds; i++) {
+            if (lc->cmd == LC_SEGMENT) { /* 32-bit only; armv7 */
+                const struct segment_command* seg = (const struct segment_command*)lc;
+                if (strncmp(seg->segname, "__PAGEZERO", sizeof(seg->segname)) != 0 &&
+                    seg->vmsize != 0) {
+                    uintptr_t s = (uintptr_t)(seg->vmaddr + slide);
+                    uintptr_t e = s + seg->vmsize;
+                    if (s < lo) lo = s;
+                    if (e > hi) hi = e;
+                }
+            }
+            lc = (const struct load_command*)((const char*)lc + lc->cmdsize);
+        }
+        if (hi != 0) {
+            pc_image_base = (unsigned int)lo;
+            pc_image_end  = (unsigned int)hi;
+        }
     }
 #else
     {

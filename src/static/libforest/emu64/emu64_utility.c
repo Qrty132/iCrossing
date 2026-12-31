@@ -36,7 +36,11 @@ static int seg2k0_is_committed(u32 addr) {
     }
 #else
     /* Linux: mincore() returns 0 if the page is mapped, -1 (ENOMEM) if not */
+#ifdef __APPLE__
+    char vec = 0; /* Darwin: int mincore(const void*, size_t, char*) */
+#else
     unsigned char vec = 0;
+#endif
     committed = (mincore((void*)(uintptr_t)page, 1, &vec) == 0);
 #endif
     seg2k0_page_cache[seg2k0_cache_next].page = page;

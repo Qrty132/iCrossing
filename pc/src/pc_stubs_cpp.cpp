@@ -17,7 +17,8 @@ int JSURandomOutputStream::getAvailable() const {
 }
 
 int JSURandomOutputStream::skip(s32 amount) {
-    int s = this->seekPos(amount, SEEK_CUR);
+    /* SEEK_CUR may resolve to <stdio.h>'s int macro rather than the enum value */
+    int s = this->seekPos(amount, (JSUStreamSeekFrom)SEEK_CUR);
     return s;
 }
 

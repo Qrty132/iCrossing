@@ -5,6 +5,10 @@
 #include <dolphin/os.h>
 
 #include "MSL_C/printf.h"
+#ifdef TARGET_PC
+#include <stdlib.h> /* strtol (not declared by the shadowed libc/string.h) */
+#include <string.h>
+#endif
 #include "libc/string.h"
 
 #include "JSystem/JUtility/JUTException.h"

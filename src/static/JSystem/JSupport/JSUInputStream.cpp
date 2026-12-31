@@ -1,5 +1,15 @@
 #include "JSystem/JSupport/JSUStream.h"
 
+#ifdef TARGET_PC
+/* <stdio.h> macros (EOF == -1, SEEK_* ints) shadow the EIoState/JSUStreamSeekFrom
+ * enumerators of the same name. Clang rejects the int -> enum conversion, so
+ * drop the macros here and let EOF/SEEK_* resolve to the enumerators. */
+#undef EOF
+#undef SEEK_SET
+#undef SEEK_CUR
+#undef SEEK_END
+#endif
+
 JSUInputStream::~JSUInputStream() {
 }
 

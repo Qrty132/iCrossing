@@ -2,7 +2,12 @@
 #include "pc_platform.h"
 #include "pc_prof.h"
 
+#include <stdarg.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <errno.h>
+#include <string.h>
+#endif
 
 /* --- Memory arena --- */
 static u8* arena_memory = NULL;
@@ -252,6 +257,25 @@ void OSInit(void) {
 #ifdef _WIN32
                 arena_memory = (u8*)VirtualAlloc((void*)(uintptr_t)base,
                     PC_MAIN_MEMORY_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#elif defined(__APPLE__)
+                /* Darwin has no MAP_FIXED_NOREPLACE (and 0x100000 is not a valid
+                 * flag here). Without MAP_FIXED the address is only a hint, so
+                 * the kernel may place the mapping elsewhere: verify it landed
+                 * exactly on `base`, otherwise unmap and try the next base. */
+                arena_memory = (u8*)mmap((void*)(uintptr_t)base, PC_MAIN_MEMORY_SIZE,
+                    PROT_READ | PROT_WRITE,
+                    MAP_ANON | MAP_PRIVATE, -1, 0);
+                if (arena_memory == MAP_FAILED) {
+                    fprintf(stderr, "[PC] arena mmap hint 0x%08X failed: %s\n",
+                            (unsigned)base, strerror(errno));
+                    arena_memory = NULL;
+                } else if ((uintptr_t)arena_memory != (uintptr_t)base) {
+                    fprintf(stderr, "[PC] arena mmap hint 0x%08X ignored by kernel "
+                                    "(got %p); unmapping, trying next base\n",
+                            (unsigned)base, (void*)arena_memory);
+                    munmap(arena_memory, PC_MAIN_MEMORY_SIZE);
+                    arena_memory = NULL;
+                }
 #else
                 #ifndef MAP_FIXED_NOREPLACE
                 #define MAP_FIXED_NOREPLACE 0x100000

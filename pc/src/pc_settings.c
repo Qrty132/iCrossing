@@ -12,12 +12,21 @@ float pc_settings_cull_limit_xz(float cull_distance, float cull_radius) {
     return t;
 }
 
+/* iPad 2 (PowerVR SGX 543): MSAA off by default to save frame time and memory. */
+#ifdef PC_IOS
+#define PC_DEFAULT_MSAA      0
+#define PC_DEFAULT_MSAA_INI  "msaa = 0\n"
+#else
+#define PC_DEFAULT_MSAA      4
+#define PC_DEFAULT_MSAA_INI  "msaa = 4\n"
+#endif
+
 PCSettings g_pc_settings = {
     .window_width  = PC_SCREEN_WIDTH,
     .window_height = PC_SCREEN_HEIGHT,
     .fullscreen    = 0,
     .vsync         = 0,
-    .msaa          = 4,
+    .msaa          = PC_DEFAULT_MSAA,
     .preload_textures = 2,  /* preload + cache file (only acts when a texture pack exists) */
     .frameskip = 0,
     .verbose = 0,
@@ -69,7 +78,7 @@ static const char* DEFAULT_SETTINGS =
     "vsync = 0\n"
     "\n"
     "# Anti-aliasing samples: 0 = off, 2, 4, or 8\n"
-    "msaa = 4\n"
+    PC_DEFAULT_MSAA_INI
     "\n"
     "[Enhancements]\n"
     "# Preload HD textures at startup: 0 = off (load on demand), 1 = preload, 2 = preload + cache file (fastest)\n"

@@ -1,5 +1,8 @@
-#ifndef _STRING_H_
-#define _STRING_H_
+/* Guard must differ from the system <string.h> guard (_STRING_H_ on Darwin):
+ * otherwise, with TARGET_PC, #include_next below reaches an already-"included"
+ * system header and strlen/memcpy/... end up undeclared. */
+#ifndef _DECOMP_LIBC_STRING_H_
+#define _DECOMP_LIBC_STRING_H_
 
 #ifdef TARGET_PC
 #include_next <string.h>

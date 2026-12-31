@@ -282,27 +282,49 @@ static int str_ends_ci(const char* s, const char* suffix) {
     return 1;
 }
 
+/* Look for a disc image in one directory; "." yields the bare file name. */
+static int scan_dir_for_disc(const char* dir, char* out_path, int out_sz) {
+    DIR* dp = opendir(dir);
+    struct dirent* ent;
+    if (!dp) return 0;
+    while ((ent = readdir(dp)) != NULL) {
+        if (str_ends_ci(ent->d_name, ".ciso") ||
+            str_ends_ci(ent->d_name, ".iso")  ||
+            str_ends_ci(ent->d_name, ".gcm")) {
+            if (strcmp(dir, ".") == 0)
+                snprintf(out_path, out_sz, "%s", ent->d_name);
+            else
+                snprintf(out_path, out_sz, "%s/%s", dir, ent->d_name);
+            closedir(dp);
+            return 1;
+        }
+    }
+    closedir(dp);
+    return 0;
+}
+
+#ifdef PC_IOS
+/* pc_ios_main.m: absolute directory holding the disc image, searched in the
+ * order $HOME/Documents/rom, /var/mobile/Media/OpenCrossing/rom, <bundle>/rom.
+ * NULL if none of them contains an image. */
+extern const char* pc_ios_rom_dir(void);
+#endif
+
 static int find_disc_image(char* out_path, int out_sz) {
     static const char* dirs[] = { ".", "orig", "rom", NULL };
     int d;
 
+#ifdef PC_IOS
+    {
+        const char* rom_dir = pc_ios_rom_dir();
+        if (rom_dir && scan_dir_for_disc(rom_dir, out_path, out_sz))
+            return 1;
+    }
+#endif
+
     for (d = 0; dirs[d]; d++) {
-        DIR* dp = opendir(dirs[d]);
-        struct dirent* ent;
-        if (!dp) continue;
-        while ((ent = readdir(dp)) != NULL) {
-            if (str_ends_ci(ent->d_name, ".ciso") ||
-                str_ends_ci(ent->d_name, ".iso")  ||
-                str_ends_ci(ent->d_name, ".gcm")) {
-                if (strcmp(dirs[d], ".") == 0)
-                    snprintf(out_path, out_sz, "%s", ent->d_name);
-                else
-                    snprintf(out_path, out_sz, "%s/%s", dirs[d], ent->d_name);
-                closedir(dp);
-                return 1;
-            }
-        }
-        closedir(dp);
+        if (scan_dir_for_disc(dirs[d], out_path, out_sz))
+            return 1;
     }
     return 0;
 }

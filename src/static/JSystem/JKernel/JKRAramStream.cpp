@@ -6,6 +6,11 @@
 #include "JSystem/JUtility/JUTAssertion.h"
 #include "types.h"
 
+#ifdef TARGET_PC
+/* <stdio.h>'s SEEK_SET macro shadows the JSUStreamSeekFrom enumerator. */
+#undef SEEK_SET
+#endif
+
 // From Pikmin Repo
 
 OSMessage JKRAramStream::sMessageBuffer[4] = { 0 };

@@ -1,6 +1,8 @@
 /* pc_misc.c - hardware register arrays, EXI/SI stubs, PPC stubs, misc */
 #include "pc_platform.h"
 
+#include <stdarg.h>
+
 /* --- HW register arrays --- */
 volatile u16 __VIRegs[59]    = {0};
 volatile u32 __PIRegs[12]    = {0};

@@ -1,0 +1,25 @@
+/* <cstdlib> stub for the iOS 6 build.
+ *
+ * C++ is compiled with -nostdinc++ (no libstdc++/libc++ headers), so
+ * <cstdlib> does not exist. JKRHeap.cpp uses std::malloc/std::free; map them to
+ * the C library. */
+#ifndef PC_IOS_CSTDLIB
+#define PC_IOS_CSTDLIB
+
+#include <stdlib.h>
+
+#ifdef __cplusplus
+namespace std {
+using ::malloc;
+using ::free;
+using ::calloc;
+using ::realloc;
+using ::abs;
+using ::atoi;
+using ::strtol;
+using ::exit;
+using ::abort;
+} // namespace std
+#endif
+
+#endif /* PC_IOS_CSTDLIB */

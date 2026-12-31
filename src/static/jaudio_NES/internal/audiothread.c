@@ -17,6 +17,7 @@
 #include "jaudio_NES/dspbuf.h"
 
 #ifdef TARGET_PC
+#include "dolphin/ai.h" /* AISetDSPSampleRate / AIStartDMA (implemented in pc_audio.c) */
 /*==========================================================================
  * PC: Synchronous audio — no threads, no message queues, no DSP interrupts.
  * StartAudioThread does all init inline. pc_audio_process_frame() is called

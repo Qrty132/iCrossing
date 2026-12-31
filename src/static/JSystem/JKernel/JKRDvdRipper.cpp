@@ -403,7 +403,7 @@ static u8* nextSrcData(u8* nowData) {
             break;
         }
         // Oopsies, forgot to call the function
-#ifndef FIXES
+#if !defined(FIXES) && !defined(PC_IOS) /* Clang: ptr-to-function vs bool comparison is an error */
         if (JKRDvdRipper::isErrorRetry == false) {
             return nullptr;
         }

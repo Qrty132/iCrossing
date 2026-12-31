@@ -312,7 +312,9 @@ bool JKRHeap::isSubHeap(JKRHeap* heap) const {
  * that happen before JKRHeap::createRoot (e.g., C++ global constructors). */
 #include <cstdlib>
 
-#ifdef __GNUC__
+#if defined(__GNUC__) && !defined(PC_IOS)
+/* (iOS: Mach-O has no ELF symbol interposition, and Clang rejects a hidden
+   definition that differs from JKRHeap.h's default-visibility declaration.) */
 #define HIDDEN __attribute__((visibility("hidden")))
 #else
 #define HIDDEN

@@ -8,12 +8,20 @@
 #error "This project must be compiled as 32-bit (pointer size != 4 bytes)"
 #endif
 
+#ifdef PC_IOS
+/* iOS: no SDL2, no glad. GL comes from the OpenGLES framework. SDL types,
+ * enums and prototypes (SDL_Window, SDL_GLContext, SDL_GameController, ...)
+ * come from the minimal shim pc/src/ios/SDL.h. */
+#include "pc_gl_ios.h"
+#include "SDL.h"
+#else
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #ifdef PC_USE_GLES
 #include <glad/gles2.h>
 #else
 #include <glad/gl.h>
+#endif
 #endif
 
 #include <stdio.h>
@@ -62,8 +70,10 @@
 #define link _pc_posix_link_fn
 #include <signal.h>
 #include <sys/mman.h>
+#ifndef PC_IOS
 #include <dlfcn.h>
 #include <elf.h>
+#endif
 #undef link
 #endif
 #include <setjmp.h>
