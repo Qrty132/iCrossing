@@ -60,3 +60,10 @@ Make sure the directory is readable by the `mobile` user.
 ## AI Disclaimer
 
 Parts of this port, debugging, documentation, and tooling were developed with assistance from AI coding tools.
+
+## TODO
+
+- [ ] Further performance optimization (CPU frame-time breakdown, GX state/uniform caching, and cherry-picking proven improvements across iOS branches)
+- [ ] Remove temporary/excessive debug logging (`ac_debug.log` / `stderr` diagnostics and always-on frame profiling)
+- [ ] Add Deluxe features
+- [ ] Add a button to clear the shader cache (`shader_cache.bin`)
