@@ -769,6 +769,13 @@ int main(int argc, char* argv[]) {
     /* Non-verbose: discard stdout (/dev/null) to save CPU on low-power ARM.
      * Essential info (GPU, crashes) uses stderr and always shows in terminal.
      * Verbose: keep stdout alive + unbuffered for real-time diagnostics. */
+#ifdef PC_IOS
+    /* iOS debugging: stdout stays pointed at Documents/ac_debug.log (see
+     * pc_ios_redirect_output) — never discard it, even when not verbose.
+     * Keep the line-buffered stdout set at the top of pc_game_main so a hard
+     * crash loses nothing; stderr stays unbuffered. */
+    setvbuf(stderr, NULL, _IONBF, 0);
+#else
     if (!g_pc_verbose) {
 #ifdef _WIN32
         freopen("NUL", "w", stdout);
@@ -785,6 +792,7 @@ int main(int argc, char* argv[]) {
         setvbuf(stdout, s_stdout_buf, _IOFBF, sizeof(s_stdout_buf));
         setvbuf(stderr, NULL, _IONBF, 0);
     }
+#endif
 
     pc_keybindings_load();
     pc_platform_init();

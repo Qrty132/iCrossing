@@ -285,6 +285,16 @@ void pc_gx_shutdown(void);
 void pc_gx_flush_vertices(void);
 void pc_gx_flush_if_begin_complete(void);
 
+/* Diagnostics (logging only, all output goes to stderr).
+ * pc_gx_diag_gl_check: glGetError with a total-check budget and a report cap.
+ * pc_gx_diag_gl_check_frame: same reporting, but not budgeted (call once/frame).
+ * An error read here is stashed so the streaming-VBO probe still sees it.
+ * pc_gx_tev_take_compile_time: returns + resets the performance-counter ticks
+ * (and count) spent compiling specialized shaders since the last call. */
+void   pc_gx_diag_gl_check(const char* label);
+void   pc_gx_diag_gl_check_frame(const char* label);
+Uint64 pc_gx_tev_take_compile_time(int* count);
+
 /* TEV shader */
 GLuint pc_gx_tev_get_shader(PCGXState* state);
 void   pc_gx_tev_init(void);

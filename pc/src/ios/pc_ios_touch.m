@@ -1,7 +1,7 @@
 /* pc_ios_touch.m - minimal on-screen touch controls for the iOS 6 port.
  *
  * One transparent UIView draws every control in a single drawRect: pass
- * (CoreGraphics / UIBezierPath, no subviews, no images) and is only redrawn
+ * (pure CoreGraphics paths, no subviews, no images) and is only redrawn
  * when a button changes state, which keeps it cheap on the iPad 2 (SGX 543).
  *
  * Input model: on every touch event the full pressed-state is recomputed from
@@ -435,20 +435,60 @@ static BOOL pct_is_round(int i) {
 
 /* ---- drawing --------------------------------------------------------- */
 
-/* Filled triangle arrow inside round arm rect r; dir 0=up 1=down 2=left 3=right. */
-static void pct_draw_arrow(CGRect r, int dir) {
+/* UIFont.lineHeight exists from iOS 4.0; the iOS 3.x SDK only has -leading
+ * (the line-to-line distance there). Decided by the SDK being built against. */
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
+#define PCT_FONT_LINE_HEIGHT(f)  ((f).lineHeight)
+#else
+#define PCT_FONT_LINE_HEIGHT(f)  ((f).leading)
+#endif
+
+/* Paths are plain Core Graphics (no UIBezierPath, which needs iOS 3.2+), so
+ * the same drawing code runs on the 3.1.3 and 5+ SDKs. Each helper returns a
+ * +1 CGMutablePathRef that the caller must CGPathRelease. */
+static CGMutablePathRef pct_path_oval(CGRect r) {
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathAddEllipseInRect(p, NULL, r);
+    return p;
+}
+
+/* Rounded rect with corner radius cr (clamped to half the shorter side). */
+static CGMutablePathRef pct_path_round_rect(CGRect r, CGFloat cr) {
+    CGFloat minX = CGRectGetMinX(r), midX = CGRectGetMidX(r), maxX = CGRectGetMaxX(r);
+    CGFloat minY = CGRectGetMinY(r), midY = CGRectGetMidY(r), maxY = CGRectGetMaxY(r);
+    CGFloat lim  = ((r.size.width < r.size.height) ? r.size.width : r.size.height) * 0.5f;
+    if (cr > lim) cr = lim;
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, minX, midY);
+    CGPathAddArcToPoint(p, NULL, minX, minY, midX, minY, cr);
+    CGPathAddArcToPoint(p, NULL, maxX, minY, maxX, midY, cr);
+    CGPathAddArcToPoint(p, NULL, maxX, maxY, midX, maxY, cr);
+    CGPathAddArcToPoint(p, NULL, minX, maxY, minX, midY, cr);
+    CGPathCloseSubpath(p);
+    return p;
+}
+
+/* Fill with the context's fill color, then stroke with its stroke color. */
+static void pct_fill_stroke_path(CGContextRef g, CGPathRef p) {
+    CGContextAddPath(g, p);
+    CGContextDrawPath(g, kCGPathFillStroke);
+}
+
+/* Filled triangle arrow inside round arm rect r; dir 0=up 1=down 2=left 3=right.
+ * Uses the context's current fill color. */
+static void pct_draw_arrow(CGContextRef g, CGRect r, int dir) {
     static const CGFloat dxs[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
     static const CGFloat dys[4] = { -1.0f, 1.0f, 0.0f, 0.0f };
     CGFloat dx = dxs[dir], dy = dys[dir];
     CGFloat px = -dy, py = dx;                         /* perpendicular */
     CGFloat cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
     CGFloat k  = r.size.width * 0.28f;
-    UIBezierPath* tri = [UIBezierPath bezierPath];
-    [tri moveToPoint:CGPointMake(cx + dx * k, cy + dy * k)];
-    [tri addLineToPoint:CGPointMake(cx - dx * k * 0.7f + px * k, cy - dy * k * 0.7f + py * k)];
-    [tri addLineToPoint:CGPointMake(cx - dx * k * 0.7f - px * k, cy - dy * k * 0.7f - py * k)];
-    [tri closePath];
-    [tri fill];
+    CGContextBeginPath(g);
+    CGContextMoveToPoint(g, cx + dx * k, cy + dy * k);
+    CGContextAddLineToPoint(g, cx - dx * k * 0.7f + px * k, cy - dy * k * 0.7f + py * k);
+    CGContextAddLineToPoint(g, cx - dx * k * 0.7f - px * k, cy - dy * k * 0.7f - py * k);
+    CGContextClosePath(g);
+    CGContextFillPath(g);
 }
 
 - (void)drawRect:(CGRect)dirty {
@@ -463,19 +503,19 @@ static void pct_draw_arrow(CGRect r, int dir) {
     if (CGRectIntersectsRect(dirty, [self stickDirtyRect])) {
         CGRect ring = CGRectMake(_stickCenter.x - s_stickR, _stickCenter.y - s_stickR,
                                  s_stickR * 2.0f, s_stickR * 2.0f);
-        UIBezierPath* rp = [UIBezierPath bezierPathWithOvalInRect:ring];
+        CGMutablePathRef rp = pct_path_oval(ring);
         [[UIColor colorWithWhite:1.0f alpha:0.12f] setFill];
         [[UIColor colorWithWhite:1.0f alpha:0.50f] setStroke];
-        [rp fill];
-        [rp stroke];
+        pct_fill_stroke_path(g, rp);
+        CGPathRelease(rp);
 
         CGRect knob = CGRectMake(_stickKnob.x - s_knobR, _stickKnob.y - s_knobR,
                                  s_knobR * 2.0f, s_knobR * 2.0f);
-        UIBezierPath* kp = [UIBezierPath bezierPathWithOvalInRect:knob];
+        CGMutablePathRef kp = pct_path_oval(knob);
         [[UIColor colorWithWhite:1.0f alpha:(_stickTouch ? 0.55f : 0.30f)] setFill];
         [[UIColor colorWithWhite:1.0f alpha:0.70f] setStroke];
-        [kp fill];
-        [kp stroke];
+        pct_fill_stroke_path(g, kp);
+        CGPathRelease(kp);
     }
 
     for (int i = PCT_FIRST_BUTTON; i < PCT_COUNT; i++) {
@@ -486,11 +526,11 @@ static void pct_draw_arrow(CGRect r, int dir) {
             continue;
         BOOL cstick = (i >= PCT_CSTICK_UP);
         CGFloat fillA = s_state[i] ? 0.55f : 0.20f;
-        UIBezierPath* path;
+        CGMutablePathRef path;
         if (pct_is_round(i)) {
-            path = [UIBezierPath bezierPathWithOvalInRect:r];
+            path = pct_path_oval(r);
         } else {
-            path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:r.size.height * 0.5f];
+            path = pct_path_round_rect(r, r.size.height * 0.5f);
         }
         /* C-stick is tinted yellow (like the GameCube's) to tell it from the D-pad */
         if (cstick) {
@@ -500,21 +540,22 @@ static void pct_draw_arrow(CGRect r, int dir) {
             [[UIColor colorWithWhite:1.0f alpha:fillA] setFill];
             [[UIColor colorWithWhite:1.0f alpha:0.55f] setStroke];
         }
-        [path fill];
-        [path stroke];
+        pct_fill_stroke_path(g, path);
+        CGPathRelease(path);
 
         if (pct_is_arm(i)) {
             if (cstick) [[UIColor colorWithRed:1.0f green:0.9f blue:0.4f alpha:0.90f] setFill];
             else        [[UIColor colorWithWhite:1.0f alpha:0.85f] setFill];
-            pct_draw_arrow(r, (i - PCT_DPAD_UP) & 3);
+            pct_draw_arrow(g, r, (i - PCT_DPAD_UP) & 3);
             continue;
         }
 
         [[UIColor colorWithWhite:1.0f alpha:0.85f] setFill];
         UIFont* f = (i == PCT_START) ? small : font;
+        CGFloat lineH = PCT_FONT_LINE_HEIGHT(f);
         CGRect tr = r;
-        tr.origin.y += (r.size.height - f.lineHeight) * 0.5f;
-        tr.size.height = f.lineHeight;
+        tr.origin.y += (r.size.height - lineH) * 0.5f;
+        tr.size.height = lineH;
         [s_labels[i] drawInRect:tr
                        withFont:f
                   lineBreakMode:UILineBreakModeClip

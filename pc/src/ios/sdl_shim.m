@@ -104,9 +104,12 @@ struct SDL_Thread {
 static void* pc_ios_thread_main(void* arg) {
     SDL_Thread* t = (SDL_Thread*)arg;
     @autoreleasepool {
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 30200
+        /* pthread_setname_np() first appeared in iOS 3.2; no-op on 3.1.3. */
         if (t->name[0]) {
             pthread_setname_np(t->name);
         }
+#endif
         t->status = t->fn(t->data);
     }
     return NULL;

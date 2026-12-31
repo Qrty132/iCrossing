@@ -98,6 +98,16 @@ extern PFNGLPROGRAMBINARYPROC           glad_glProgramBinaryOES;
 extern PFNGLGETPROGRAMBINARYPROC        glad_glGetProgramBinaryOES;
 extern PFNGLDRAWELEMENTSBASEVERTEXPROC  glad_glDrawElementsBaseVertexOES;
 
+/* GL_EXT_discard_framebuffer: the iOS 3.1.3 SDK glext.h does not declare it
+ * (iOS 4.0+ SDKs do, guarded by GL_EXT_discard_framebuffer). Where the SDK
+ * lacks it, expose a runtime-resolved pointer (NULL unless the driver
+ * advertises the extension) so callers can test it before calling. */
+#ifndef GL_EXT_discard_framebuffer
+typedef void (GLAD_API_PTR *PFNGLDISCARDFRAMEBUFFEREXTPROC)(GLenum target, GLsizei numAttachments, const GLenum* attachments);
+extern PFNGLDISCARDFRAMEBUFFEREXTPROC glad_glDiscardFramebufferEXT;
+#define glDiscardFramebufferEXT glad_glDiscardFramebufferEXT
+#endif
+
 /* Register the FBO wrapping the CAEAGLLayer's color renderbuffer. Call once
  * the layer storage has been (re)allocated; pass 0 to clear. */
 void   pc_ios_set_layer_fbo(GLuint fbo);
@@ -138,7 +148,12 @@ void   pc_ios_glBindFramebuffer(GLenum target, GLuint framebuffer);
 /* --- Constants: GLES2 has no core name, alias the extension value or the
  * GLES3 value (all values per the Khronos registry). ------------------------ */
 
-/* VAO binding query (GL_OES_vertex_array_object, from glext.h). */
+/* VAO binding query (GL_OES_vertex_array_object, from glext.h). The iOS 3.1.3
+ * SDK does not declare the extension; use the registry value there (only ever
+ * queried when g_pc_has_vao is set). */
+#ifndef GL_VERTEX_ARRAY_BINDING_OES
+#define GL_VERTEX_ARRAY_BINDING_OES 0x85B5
+#endif
 #define GL_VERTEX_ARRAY_BINDING   GL_VERTEX_ARRAY_BINDING_OES
 
 /* GLES2 has a single FBO target; there is no separate read/draw binding. */
@@ -190,6 +205,18 @@ void   pc_ios_glBindFramebuffer(GLenum target, GLuint framebuffer);
 
 /* glMapBufferRange access bits (GL_EXT_map_buffer_range values; used by
  * pc_gx.c only behind a NULL-checked glMapBufferRange). */
+#ifndef GL_MAP_READ_BIT_EXT
+#define GL_MAP_READ_BIT_EXT                0x0001
+#endif
+#ifndef GL_MAP_WRITE_BIT_EXT
+#define GL_MAP_WRITE_BIT_EXT               0x0002
+#endif
+#ifndef GL_MAP_INVALIDATE_RANGE_BIT_EXT
+#define GL_MAP_INVALIDATE_RANGE_BIT_EXT    0x0004
+#endif
+#ifndef GL_MAP_UNSYNCHRONIZED_BIT_EXT
+#define GL_MAP_UNSYNCHRONIZED_BIT_EXT      0x0020
+#endif
 #define GL_MAP_READ_BIT              GL_MAP_READ_BIT_EXT
 #define GL_MAP_WRITE_BIT             GL_MAP_WRITE_BIT_EXT
 #define GL_MAP_INVALIDATE_RANGE_BIT  GL_MAP_INVALIDATE_RANGE_BIT_EXT

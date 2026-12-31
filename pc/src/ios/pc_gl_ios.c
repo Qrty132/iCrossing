@@ -7,6 +7,7 @@
 #undef glBindFramebuffer
 
 #include <string.h>
+#include <dlfcn.h>
 
 /* Runtime extension flags; all 0 until pc_ios_gl_load_extensions() runs. */
 int GLAD_GL_OES_vertex_array_object = 0;
@@ -20,13 +21,21 @@ int GLAD_GL_OES_element_index_uint = 0;
 int GLAD_GL_OES_standard_derivatives = 0;
 int GLAD_GL_EXT_discard_framebuffer = 0;
 
-/* VAOs: the real GL_OES_vertex_array_object entry points (glext.h). */
-PFNGLGENVERTEXARRAYSPROC    glad_glGenVertexArrays      = glGenVertexArraysOES;
-PFNGLBINDVERTEXARRAYPROC    glad_glBindVertexArray      = glBindVertexArrayOES;
-PFNGLDELETEVERTEXARRAYSPROC glad_glDeleteVertexArrays   = glDeleteVertexArraysOES;
-PFNGLGENVERTEXARRAYSPROC    glad_glGenVertexArraysOES    = glGenVertexArraysOES;
-PFNGLBINDVERTEXARRAYPROC    glad_glBindVertexArrayOES    = glBindVertexArrayOES;
-PFNGLDELETEVERTEXARRAYSPROC glad_glDeleteVertexArraysOES = glDeleteVertexArraysOES;
+/* VAOs (GL_OES_vertex_array_object). The iOS 3.1.3 SDK does not declare these
+ * entry points, so nothing can be taken by address at file scope: start NULL
+ * and resolve in pc_ios_gl_load_extensions(). pc_gl_compat_init() then points
+ * the generic pointers at the OES ones, or at its no-op stubs if still NULL. */
+PFNGLGENVERTEXARRAYSPROC    glad_glGenVertexArrays      = NULL;
+PFNGLBINDVERTEXARRAYPROC    glad_glBindVertexArray      = NULL;
+PFNGLDELETEVERTEXARRAYSPROC glad_glDeleteVertexArrays   = NULL;
+PFNGLGENVERTEXARRAYSPROC    glad_glGenVertexArraysOES    = NULL;
+PFNGLBINDVERTEXARRAYPROC    glad_glBindVertexArrayOES    = NULL;
+PFNGLDELETEVERTEXARRAYSPROC glad_glDeleteVertexArraysOES = NULL;
+
+#ifndef GL_EXT_discard_framebuffer
+/* SDK lacks glDiscardFramebufferEXT (iOS 3.1.3): runtime-resolved, else NULL. */
+PFNGLDISCARDFRAMEBUFFEREXTPROC glad_glDiscardFramebufferEXT = NULL;
+#endif
 
 /* GLES3-only entry points: unavailable on iOS 6 (GLES 2.0). */
 PFNGLMAPBUFFERRANGEPROC         glad_glMapBufferRange         = NULL;
@@ -68,6 +77,39 @@ void pc_ios_gl_load_extensions(void) {
     GLAD_GL_OES_element_index_uint  = has_ext(exts, "GL_OES_element_index_uint");
     GLAD_GL_OES_standard_derivatives = has_ext(exts, "GL_OES_standard_derivatives");
     GLAD_GL_EXT_discard_framebuffer = has_ext(exts, "GL_EXT_discard_framebuffer");
+
+    /* Resolve entry points. SDKs that declare the extension link them
+     * directly (iOS 5/6 behaviour unchanged); the iOS 3.1.3 SDK does not, so
+     * look them up at runtime and only if the driver advertises the
+     * extension. Anything unresolved stays NULL and callers fall back. */
+#ifdef GL_OES_vertex_array_object
+    glad_glGenVertexArraysOES    = glGenVertexArraysOES;
+    glad_glBindVertexArrayOES    = glBindVertexArrayOES;
+    glad_glDeleteVertexArraysOES = glDeleteVertexArraysOES;
+#else
+    if (GLAD_GL_OES_vertex_array_object) {
+        glad_glGenVertexArraysOES    = (PFNGLGENVERTEXARRAYSPROC)dlsym(RTLD_DEFAULT, "glGenVertexArraysOES");
+        glad_glBindVertexArrayOES    = (PFNGLBINDVERTEXARRAYPROC)dlsym(RTLD_DEFAULT, "glBindVertexArrayOES");
+        glad_glDeleteVertexArraysOES = (PFNGLDELETEVERTEXARRAYSPROC)dlsym(RTLD_DEFAULT, "glDeleteVertexArraysOES");
+        if (!glad_glGenVertexArraysOES || !glad_glBindVertexArrayOES || !glad_glDeleteVertexArraysOES) {
+            glad_glGenVertexArraysOES = NULL;
+            glad_glBindVertexArrayOES = NULL;
+            glad_glDeleteVertexArraysOES = NULL;
+            GLAD_GL_OES_vertex_array_object = 0;
+        }
+    }
+#endif
+    glad_glGenVertexArrays    = glad_glGenVertexArraysOES;
+    glad_glBindVertexArray    = glad_glBindVertexArrayOES;
+    glad_glDeleteVertexArrays = glad_glDeleteVertexArraysOES;
+
+#ifndef GL_EXT_discard_framebuffer
+    if (GLAD_GL_EXT_discard_framebuffer) {
+        glad_glDiscardFramebufferEXT = (PFNGLDISCARDFRAMEBUFFEREXTPROC)dlsym(RTLD_DEFAULT, "glDiscardFramebufferEXT");
+        if (!glad_glDiscardFramebufferEXT)
+            GLAD_GL_EXT_discard_framebuffer = 0;
+    }
+#endif
 }
 
 static GLuint s_layer_fbo = 0;

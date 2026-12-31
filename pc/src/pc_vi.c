@@ -9,6 +9,8 @@ extern void pc_gx_begin_frame(void);
 extern void pc_gx_blit_to_screen(void);
 extern Uint64 pc_gx_flush_time_us;
 extern Uint64 pc_gx_texload_time_us;
+extern Uint64 pc_gx_tev_take_compile_time(int* count); /* pc_gx_tev.c */
+extern void   pc_gx_diag_gl_check_frame(const char* label); /* pc_gx.c */
 
 #define VI_TVMODE_NTSC_INT    0
 #define VI_TVMODE_NTSC_DS     1
@@ -147,6 +149,40 @@ void VIWaitForRetrace(void) {
 
     /* Snapshot GL timing before reporting */
     pc_gx_frame_timing_snapshot();
+
+    /* --- Lightweight per-frame timing log (stderr, always on) ---
+     * Printed every 10 render frames, or whenever a frame's work (logic + GX +
+     * present, excluding the pacing wait) exceeds 100 ms. Buckets:
+     *   cpu     = game logic / everything before present, minus GX flush time
+     *   gx      = pc_gx.c flush: state/uniform upload, VBO upload, draw calls
+     *             (shader compile time is subtracted out into its own bucket)
+     *   shader  = specialized-shader compile+link done mid-frame (n = count)
+     *   present = blit-to-screen + overlay + swap
+     * pace (the frame-limiter sleep) is shown only so the buckets add up. */
+    if (frame_start_time) {
+        static unsigned s_diag_frames = 0;
+        double batch_ms   = (double)(vi_enter - frame_start_time) * 1000.0 / (double)perf_freq;
+        double present_ms = (double)(t_after_swap - t_before_swap) * 1000.0 / (double)perf_freq;
+        double pace_ms    = (double)(t_after_pace - t_before_pace) * 1000.0 / (double)perf_freq;
+        int    compile_n  = 0;
+        double shader_ms  = (double)pc_gx_tev_take_compile_time(&compile_n) * 1000.0 / (double)perf_freq;
+        double flush_ms   = (double)pc_gx_flush_time_us / 1000.0;
+        double gx_ms      = flush_ms - shader_ms;
+        double cpu_ms     = batch_ms - flush_ms;
+        if (gx_ms < 0.0)  gx_ms = 0.0;
+        if (cpu_ms < 0.0) cpu_ms = 0.0;
+        double work_ms    = batch_ms + present_ms;
+
+        s_diag_frames++;
+        if (work_ms > 100.0 || (s_diag_frames % 10) == 0) {
+            fprintf(stderr,
+                    "[PC/FRAME] #%u%s work=%.1fms: cpu=%.1f gx=%.1f (draws=%d) shader=%.1f (n=%d) present=%.1f | pace=%.1f tex=%.1f\n",
+                    pc_frame_counter, work_ms > 100.0 ? " SLOW" : "", work_ms,
+                    cpu_ms, gx_ms, pc_gx_draw_call_count, shader_ms, compile_n,
+                    present_ms, pace_ms, (double)pc_gx_texload_time_us / 1000.0);
+            pc_gx_diag_gl_check_frame("frame end");
+        }
+    }
 
     /* Adaptive stutter detection: only log frames significantly above average */
     {

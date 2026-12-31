@@ -23,7 +23,24 @@
 #import <QuartzCore/QuartzCore.h>
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/EAGLDrawable.h>
+
+/* GCD (<dispatch/dispatch.h>) and Blocks only exist in the iOS 4.0+ SDKs. The
+ * iOS 3.1.3 SDK has neither, so there the message box uses NSCondition +
+ * performSelectorOnMainThread:withObject:waitUntilDone: instead. */
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
+#define PC_IOS_HAVE_GCD 1
 #include <dispatch/dispatch.h>
+#else
+#define PC_IOS_HAVE_GCD 0
+#endif
+
+/* NSTextAlignment (and NSTextAlignment* constants) are iOS 6+; older SDKs use
+ * UITextAlignment. The UITextAlignment* constants exist in every SDK. */
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
+typedef NSTextAlignment PCTextAlignment;
+#else
+typedef UITextAlignment PCTextAlignment;
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,7 +103,11 @@ static void pc_ios_redirect_output(void) {
         snprintf(path, sizeof(path), "%sac_debug.log", (tmp && tmp[0]) ? tmp : "/tmp/");
     }
 
-    FILE* f1 = freopen(path, "w", stdout);
+    /* Both streams in append mode so stdout/stderr lines interleave in order
+     * (O_APPEND: every write lands at the current end of file) instead of
+     * stdout's "w" handle clobbering stderr's writes. Nothing truncates the
+     * log, so it grows across launches — delete it from Documents to reset. */
+    FILE* f1 = freopen(path, "a", stdout);
     FILE* f2 = freopen(path, "a", stderr);
     setbuf(stdout, NULL);
     setbuf(stderr, NULL);
@@ -176,9 +197,13 @@ const char* pc_ios_rom_dir(void) {
 static void pc_ios_uncaught_exception(NSException* e) {
     fprintf(stderr, "[PC] FATAL uncaught exception: %s: %s\n",
             [[e name] UTF8String], [[e reason] UTF8String]);
-    NSArray* syms = [e callStackSymbols];
-    for (NSString* s in syms) {
-        fprintf(stderr, "[PC]   %s\n", [s UTF8String]);
+    /* -[NSException callStackSymbols] was added in iOS 4.0; guard it so the
+     * iOS 3.1.3 build neither needs the declaration nor crashes at runtime. */
+    if ([e respondsToSelector:@selector(callStackSymbols)]) {
+        NSArray* syms = [e performSelector:@selector(callStackSymbols)];
+        for (NSString* s in syms) {
+            fprintf(stderr, "[PC]   %s\n", [s UTF8String]);
+        }
     }
 }
 
@@ -205,7 +230,11 @@ static void pc_ios_uncaught_exception(NSException* e) {
             nil];
         /* 1 pixel per point: the game renders to its own offscreen target and
          * scales, so a Retina-sized present buffer would only cost fill rate. */
-        self.contentScaleFactor = 1.0f;
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
+        if ([self respondsToSelector:@selector(setContentScaleFactor:)]) {
+            self.contentScaleFactor = 1.0f;
+        }
+#endif  /* iOS 3.1.3 SDK: no contentScaleFactor; the scale is always 1.0 */
         self.multipleTouchEnabled = YES;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
@@ -256,7 +285,7 @@ static const int s_panel_touch[PC_PANEL_TOUCH_COUNT] = {75, 100, 125, 150};
 - (void)syncFromSettings;
 @end
 
-static UILabel* pc_panel_label(NSString* text, UIFont* font, UIColor* color, NSTextAlignment align) {
+static UILabel* pc_panel_label(NSString* text, UIFont* font, UIColor* color, PCTextAlignment align) {
     UILabel* l = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
     l.text = text;
     l.font = font;
@@ -270,9 +299,13 @@ static UILabel* pc_panel_label(NSString* text, UIFont* font, UIColor* color, NST
 static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* titles) {
     UISegmentedControl* seg = [[[UISegmentedControl alloc] initWithItems:titles] autorelease];
     seg.segmentedControlStyle = UISegmentedControlStyleBar;
-    [seg setTitleTextAttributes:[NSDictionary dictionaryWithObject:[UIFont boldSystemFontOfSize:12.0f]
-                                                            forKey:UITextAttributeFont]
-                       forState:UIControlStateNormal];
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 50000
+    if ([seg respondsToSelector:@selector(setTitleTextAttributes:forState:)]) {
+        [seg setTitleTextAttributes:[NSDictionary dictionaryWithObject:[UIFont boldSystemFontOfSize:12.0f]
+                                                                forKey:UITextAttributeFont]
+                           forState:UIControlStateNormal];
+    }
+#endif  /* SDK < 5.0: keep the default segment title font */
     [seg addTarget:target action:action forControlEvents:UIControlEventValueChanged];
     return seg;
 }
@@ -558,6 +591,7 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     pc_settings_save();   /* persist to settings.ini */
 }
 
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 60000
 /* iOS 6 */
 - (BOOL)shouldAutorotate {
     return YES;
@@ -566,6 +600,7 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
 - (NSUInteger)supportedInterfaceOrientations {
     return UIInterfaceOrientationMaskLandscape;
 }
+#endif
 
 /* iOS 5 and earlier */
 - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)o {
@@ -703,7 +738,16 @@ static void pc_ios_start_game_thread(void) {
 
     _window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     _viewController = [[PCViewController alloc] init];
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 40000
     _window.rootViewController = _viewController;
+#else
+    /* iOS 3.1.3 SDK: no rootViewController. MRC (-fno-objc-arc): the +1 from
+     * alloc/init above is owned by the _viewController ivar (released in
+     * -dealloc), so the controller stays alive although only its view is in
+     * the window's hierarchy. */
+    _viewController.view.frame = _window.bounds;
+    [_window addSubview:_viewController.view];
+#endif
     [_window makeKeyAndVisible];
 
     PCGLView* view = (PCGLView*)_viewController.view;
@@ -803,9 +847,20 @@ void SDL_GL_SwapWindow(SDL_Window* window) {
  * ---------------------------------------------------------------------- */
 @interface PCAlertHandler : NSObject <UIAlertViewDelegate> {
 @public
+#if PC_IOS_HAVE_GCD
     dispatch_semaphore_t sem;
+#else
+    NSCondition*         cond;      /* guards done; the game thread waits on it */
+    BOOL                 done;
+    NSString*            title;     /* request, consumed on the main thread */
+    NSString*            message;
+    NSArray*             titles;
+#endif
     int                  chosen;   /* index into buttons[] */
 }
+#if !PC_IOS_HAVE_GCD
+- (void)showAlert;                  /* main thread only */
+#endif
 @end
 
 @implementation PCAlertHandler
@@ -818,8 +873,39 @@ void SDL_GL_SwapWindow(SDL_Window* window) {
 - (void)alertView:(UIAlertView*)alertView didDismissWithButtonIndex:(NSInteger)buttonIndex {
     (void)buttonIndex;
     alertView.delegate = nil;
+#if PC_IOS_HAVE_GCD
     dispatch_semaphore_signal(sem);
+#else
+    [cond lock];
+    done = YES;
+    [cond signal];
+    [cond unlock];
+#endif
 }
+
+#if !PC_IOS_HAVE_GCD
+- (void)showAlert {
+    UIAlertView* alert = [[UIAlertView alloc] initWithTitle:title
+                                                    message:message
+                                                   delegate:self
+                                          cancelButtonTitle:nil
+                                          otherButtonTitles:nil];
+    /* addButtonWithTitle: indices match buttons[] order. */
+    for (NSString* t in titles) {
+        [alert addButtonWithTitle:t];
+    }
+    [alert show];
+    [alert release];   /* UIKit retains it while visible */
+}
+
+- (void)dealloc {
+    [cond release];
+    [title release];
+    [message release];
+    [titles release];
+    [super dealloc];
+}
+#endif
 
 @end
 
@@ -850,13 +936,23 @@ int SDL_ShowMessageBox(const SDL_MessageBoxData* messageboxdata, int* buttonid) 
     }
 
     PCAlertHandler* handler = [[PCAlertHandler alloc] init];
-    handler->sem    = dispatch_semaphore_create(0);
     handler->chosen = fallback_idx;
+#if PC_IOS_HAVE_GCD
+    handler->sem    = dispatch_semaphore_create(0);
     if (!handler->sem) {
         [handler release];
         pc_ios_log_message_box(d);
         return SDL_SetError("dispatch_semaphore_create failed");
     }
+#else
+    handler->cond = [[NSCondition alloc] init];
+    handler->done = NO;
+    if (!handler->cond) {
+        [handler release];
+        pc_ios_log_message_box(d);
+        return SDL_SetError("NSCondition alloc failed");
+    }
+#endif
 
     NSString* title   = [NSString stringWithUTF8String:(d->title   ? d->title   : "")];
     NSString* message = [NSString stringWithUTF8String:(d->message ? d->message : "")];
@@ -873,6 +969,7 @@ int SDL_ShowMessageBox(const SDL_MessageBoxData* messageboxdata, int* buttonid) 
         [titles addObject:@"OK"];
     }
 
+#if PC_IOS_HAVE_GCD
     dispatch_async(dispatch_get_main_queue(), ^{
         UIAlertView* alert = [[UIAlertView alloc] initWithTitle:title
                                                         message:message
@@ -888,12 +985,30 @@ int SDL_ShowMessageBox(const SDL_MessageBoxData* messageboxdata, int* buttonid) 
     });
 
     dispatch_semaphore_wait(handler->sem, DISPATCH_TIME_FOREVER);
+#else
+    /* No GCD / Blocks: hand the request to the main thread via a selector.
+     * performSelectorOnMainThread: retains the handler until showAlert ran. */
+    handler->title   = [title   retain];
+    handler->message = [message retain];
+    handler->titles  = [titles  retain];
+    [handler performSelectorOnMainThread:@selector(showAlert)
+                              withObject:nil
+                           waitUntilDone:NO];
+
+    [handler->cond lock];
+    while (!handler->done) {
+        [handler->cond wait];
+    }
+    [handler->cond unlock];
+#endif
 
     int idx = handler->chosen;
     if (idx < 0 || (nbuttons > 0 && idx >= nbuttons)) idx = fallback_idx;
     if (buttonid) *buttonid = (nbuttons > 0) ? d->buttons[idx].buttonid : 0;
 
+#if PC_IOS_HAVE_GCD
     dispatch_release(handler->sem);
+#endif
     [handler release];
     return 0;
 }
