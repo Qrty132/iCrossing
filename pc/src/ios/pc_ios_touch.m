@@ -45,6 +45,7 @@
 
 #include "SDL.h"
 #include "pc_ios_touch.h"
+#include "pc_settings.h"
 
 /* Implemented by sdl_shim_input.m */
 void pc_ios_set_key(SDL_Scancode scancode, int down);
@@ -85,6 +86,13 @@ static NSString* const s_labels[PCT_COUNT] = {
 #define PCT_REF_H             320.0f
 #define PCT_SCALE_MIN         0.85f
 #define PCT_SCALE_MAX         1.80f
+/* Design height (points at scale 1.0) of the tallest column: bottom margin +
+ * A/B/X/Y diamond + gap + C-stick (246) + the R/Z shoulder row above it (44).
+ * A user touch_scale may enlarge the controls only until that column would
+ * collide with the shoulder buttons / leave the screen (on a 320-point-tall
+ * iPhone that is ~110%; the iPad has plenty of room). */
+#define PCT_FIT_HEIGHT        290.0f
+#define PCT_STROKE_PAD          4.0f  /* dirty-rect padding for stroke / antialiasing */
 
 #define PCT_MARGIN            12.0f  /* screen-edge margin */
 #define PCT_GAP               12.0f  /* gap between stacked control groups */
@@ -116,8 +124,12 @@ static CGFloat s_armSlop   = PCT_ARM_SLOP;
 static CGRect  s_rect[PCT_COUNT];
 static int     s_state[PCT_COUNT];
 
+/* Inputs of the last layout; -relayout is a no-op while they are unchanged. */
+static CGFloat s_lastW = 0.0f, s_lastH = 0.0f, s_lastScale = 0.0f;
+
 @interface PCTouchOverlayView (Private)
 - (void)relayout;
+- (void)invalidateControl:(int)i;
 - (void)updateStickFromTouches:(NSSet*)touches;
 - (void)computeWanted:(int*)want fromTouches:(NSSet*)touches;
 - (void)applyTouches:(NSSet*)touches;
@@ -138,6 +150,7 @@ static int     s_state[PCT_COUNT];
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         memset(s_state, 0, sizeof(s_state));
         memset(s_rect, 0, sizeof(s_rect));
+        s_lastW = s_lastH = s_lastScale = 0.0f;
         _stickTouch = nil;
         [self relayout];
     }
@@ -169,9 +182,33 @@ static void pct_layout_cross(CGRect* out, CGPoint c, CGFloat off, CGFloat r) {
     CGFloat lw = (w > h) ? w : h;
     CGFloat lh = (w > h) ? h : w;
     CGFloat sx = lw / PCT_REF_W, sy = lh / PCT_REF_H;
-    CGFloat s  = (sx < sy) ? sx : sy;
-    if (s < PCT_SCALE_MIN) s = PCT_SCALE_MIN;
-    if (s > PCT_SCALE_MAX) s = PCT_SCALE_MAX;
+    CGFloat base = (sx < sy) ? sx : sy;
+    if (base < PCT_SCALE_MIN) base = PCT_SCALE_MIN;
+    if (base > PCT_SCALE_MAX) base = PCT_SCALE_MAX;
+
+    /* User "Touch Scale" setting (percent): multiplies the screen-size factor.
+     * Clamped to the valid setting range, and growth is capped so the tallest
+     * control stack stays on screen (the cap never goes below the default
+     * size, so 100% is always exactly the previous layout). */
+    CGFloat user = (CGFloat)g_pc_settings.touch_scale / 100.0f;
+    if (user < (CGFloat)PC_TOUCH_SCALE_MIN / 100.0f) user = (CGFloat)PC_TOUCH_SCALE_MIN / 100.0f;
+    if (user > (CGFloat)PC_TOUCH_SCALE_MAX / 100.0f) user = (CGFloat)PC_TOUCH_SCALE_MAX / 100.0f;
+    CGFloat s   = base * user;
+    CGFloat fit = lh / PCT_FIT_HEIGHT;
+    CGFloat cap = (fit > base) ? fit : base;
+    if (s > cap) s = cap;
+
+    /* Nothing that affects the layout changed (layoutSubviews also fires for
+     * unrelated reasons): keep held keys and the stick as they are. */
+    if (w == s_lastW && h == s_lastH && s == s_lastScale) return;
+    s_lastW = w;
+    s_lastH = h;
+    s_lastScale = s;
+
+    /* The rects are about to move: a finger resting on an old position must
+     * not leave its key stuck down. */
+    [self releaseAllKeys];
+
     s_scale     = s;
     s_stickR    = PCT_STICK_R * s;
     s_knobR     = PCT_KNOB_R * s;
@@ -214,12 +251,19 @@ static void pct_layout_cross(CGRect* out, CGPoint c, CGFloat off, CGFloat r) {
     s_rect[PCT_L] = CGRectMake(m, t, sw, sh);
     s_rect[PCT_R] = CGRectMake(w - m - sw, t, sw, sh);
     s_rect[PCT_Z] = CGRectMake(w - m - sw * 2 - 10.0f * s, t, sw, sh);
+
+    /* Everything moved / resized: repaint the whole overlay once. */
+    [self setNeedsDisplay];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    [self relayout];   /* no-op (and no redraw) unless size / scale changed */
+}
+
+/* Live update from the settings panel. */
+- (void)updateTouchScale {
     [self relayout];
-    [self setNeedsDisplay];
 }
 
 /* ---- hit testing / state --------------------------------------------- */
@@ -232,16 +276,27 @@ static BOOL pct_is_round(int i) {
     return (i >= PCT_A && i <= PCT_Y) || pct_is_arm(i);
 }
 
-/* Square covering the whole joystick (ring + stroke), for partial redraws. */
+/* Square covering the whole joystick for partial redraws: the ring plus the
+ * knob at its farthest position (knob center is clamped to the ring radius,
+ * so the knob can reach ring radius + knob radius) plus stroke padding. */
 - (CGRect)stickDirtyRect {
-    CGFloat e = s_stickR + 4.0f;
+    CGFloat e = s_stickR + s_knobR + PCT_STROKE_PAD * s_scale;
     return CGRectMake(_stickCenter.x - e, _stickCenter.y - e, e * 2.0f, e * 2.0f);
+}
+
+/* Redraws only the area of control i (a button / D-pad arm / C-stick arm). */
+- (void)invalidateControl:(int)i {
+    if (i < PCT_FIRST_BUTTON || i >= PCT_COUNT) return;   /* joystick outputs have no rect */
+    CGFloat pad = PCT_STROKE_PAD * s_scale;
+    [self setNeedsDisplayInRect:CGRectInset(s_rect[i], -pad, -pad)];
 }
 
 /* Moves the knob to follow _stickTouch (clamped to the ring) and snaps it back
  * to the center once that touch is gone. A new touch starting inside the stick
  * zone grabs the stick if it is free. Returns via _stickKnob / _stickTouch. */
 - (void)updateStickFromTouches:(NSSet*)touches {
+    UITouch* prevTouch = _stickTouch;
+
     /* Release if our touch ended/cancelled or vanished from the event. */
     if (_stickTouch) {
         BOOL alive = NO;
@@ -279,7 +334,10 @@ static BOOL pct_is_round(int i) {
         }
         knob = CGPointMake(_stickCenter.x + dx, _stickCenter.y + dy);
     }
-    if (knob.x != _stickKnob.x || knob.y != _stickKnob.y) {
+    /* Redraw the stick area when the knob moved or the grab state flipped
+     * (the knob is drawn brighter while a finger holds it). */
+    if (knob.x != _stickKnob.x || knob.y != _stickKnob.y ||
+        (prevTouch != nil) != (_stickTouch != nil)) {
         _stickKnob = knob;
         [self setNeedsDisplayInRect:[self stickDirtyRect]];
     }
@@ -323,35 +381,34 @@ static BOOL pct_is_round(int i) {
 
 - (void)applyTouches:(NSSet*)touches {
     int want[PCT_COUNT];
-    BOOL changed = NO;
-    [self updateStickFromTouches:touches];
+    [self updateStickFromTouches:touches];   /* invalidates the stick area itself */
     [self computeWanted:want fromTouches:touches];
     for (int i = 0; i < PCT_COUNT; i++) {
         if (want[i] != s_state[i]) {
             s_state[i] = want[i];
             pc_ios_set_key(s_scancodes[i], want[i]);
-            changed = YES;
+            /* Only buttons / arms are drawn from s_state; the W/S/A/D slots
+             * (no rect) are covered by the stick's own dirty rect. */
+            [self invalidateControl:i];
         }
     }
-    if (changed) [self setNeedsDisplay];
 }
 
 - (void)releaseAllKeys {
-    BOOL changed = NO;
     /* Joystick: drop the touch and snap the knob back to the center. */
+    BOOL hadStickTouch = (_stickTouch != nil);
     _stickTouch = nil;
-    if (_stickKnob.x != _stickCenter.x || _stickKnob.y != _stickCenter.y) {
+    if (hadStickTouch || _stickKnob.x != _stickCenter.x || _stickKnob.y != _stickCenter.y) {
         _stickKnob = _stickCenter;
-        changed = YES;
+        [self setNeedsDisplayInRect:[self stickDirtyRect]];   /* knob fill depends on _stickTouch too */
     }
     for (int i = 0; i < PCT_COUNT; i++) {
         if (s_state[i]) {
             s_state[i] = 0;
             pc_ios_set_key(s_scancodes[i], 0);
-            changed = YES;
+            [self invalidateControl:i];
         }
     }
-    if (changed) [self setNeedsDisplay];
 }
 
 - (void)touchesBegan:(NSSet*)touches withEvent:(UIEvent*)event {
@@ -395,7 +452,6 @@ static void pct_draw_arrow(CGRect r, int dir) {
 }
 
 - (void)drawRect:(CGRect)dirty {
-    (void)dirty;
     CGContextRef g = UIGraphicsGetCurrentContext();
     if (!g) return;
 
@@ -404,7 +460,7 @@ static void pct_draw_arrow(CGRect r, int dir) {
     CGContextSetLineWidth(g, 2.0f * (s_scale > 1.0f ? sqrtf(s_scale) : 1.0f));
 
     /* Joystick: translucent outer ring + inner thumb knob */
-    {
+    if (CGRectIntersectsRect(dirty, [self stickDirtyRect])) {
         CGRect ring = CGRectMake(_stickCenter.x - s_stickR, _stickCenter.y - s_stickR,
                                  s_stickR * 2.0f, s_stickR * 2.0f);
         UIBezierPath* rp = [UIBezierPath bezierPathWithOvalInRect:ring];
@@ -424,6 +480,10 @@ static void pct_draw_arrow(CGRect r, int dir) {
 
     for (int i = PCT_FIRST_BUTTON; i < PCT_COUNT; i++) {
         CGRect r = s_rect[i];
+        /* Partial redraw: skip controls the dirty region does not touch
+         * (CoreGraphics clips the rest anyway; this saves path building). */
+        if (!CGRectIntersectsRect(dirty, CGRectInset(r, -PCT_STROKE_PAD * s_scale, -PCT_STROKE_PAD * s_scale)))
+            continue;
         BOOL cstick = (i >= PCT_CSTICK_UP);
         CGFloat fillA = s_state[i] ? 0.55f : 0.20f;
         UIBezierPath* path;

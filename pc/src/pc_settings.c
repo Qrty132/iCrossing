@@ -60,6 +60,7 @@ PCSettings g_pc_settings = {
     .zoom_enabled = 1,
     .fps_target    = 6,    /* dynamic default: logic stays 100%% speed, render fps floats (60 cap) */
     .render_scale  = 100,
+    .touch_scale   = 100,
     .window_size   = PC_DEFAULT_WINDOW_SIZE,
     .scale_mode    = 0,
     .dpad_as_stick  = 2,   /* auto: enable when controller has no analog stick (RG35XX SP etc.) */
@@ -111,8 +112,12 @@ static const char* DEFAULT_SETTINGS =
     "# dynamic keeps game speed at 100%% and floats render fps (best on handhelds)\n"
     "fps_target = 6\n"
     "\n"
-    "# Render scale %%: 100=native, 75, 50, 25 (lower = faster on limited hardware)\n"
+    "# Render scale %: 25-200 (100=native; lower = faster on limited hardware;\n"
+    "# above 100 supersamples and is heavy, esp. together with MSAA on iPad 2)\n"
     "render_scale = 100\n"
+    "\n"
+    "# Touch controls size %: 75-150 (iOS on-screen controls, 100=default)\n"
+    "touch_scale = 100\n"
     "\n"
     "# Window size preset: 0=320x240, 1=480x360, 2=640x480, 3=960x720, 4=1280x960, 5=720x480, 6=custom\n"
     "# Leave commented to auto-detect from the display.\n"
@@ -207,8 +212,11 @@ static void apply_setting(const char* key, const char* value) {
     } else if (strcmp(key, "fps_target") == 0) {
         if (val >= 0 && val <= 6) g_pc_settings.fps_target = val;
     } else if (strcmp(key, "render_scale") == 0) {
-        if (val == 25 || val == 50 || val == 75 || val == 100)
+        if (val >= 25 && val <= 200)
             g_pc_settings.render_scale = val;
+    } else if (strcmp(key, "touch_scale") == 0) {
+        if (val >= PC_TOUCH_SCALE_MIN && val <= PC_TOUCH_SCALE_MAX)
+            g_pc_settings.touch_scale = val;
     } else if (strcmp(key, "window_size") == 0) {
         if (val >= 0 && val <= 6) { g_pc_settings.window_size = val; s_resolution_from_ini = 1; }
     } else if (strcmp(key, "scale_mode") == 0) {
@@ -303,8 +311,12 @@ void pc_settings_save(void) {
     fprintf(f, "# FPS target: 0=60fps, 1=50fps, 2=40fps, 3=30fps, 4=20fps, 5=unlimited, 6=dynamic\n");
     fprintf(f, "fps_target = %d\n", g_pc_settings.fps_target);
     fprintf(f, "\n");
-    fprintf(f, "# Render scale %%: 100=native, 75, 50, 25\n");
+    fprintf(f, "# Render scale %%: 25-200 (100=native; above 100 supersamples, heavy with MSAA)\n");
     fprintf(f, "render_scale = %d\n", g_pc_settings.render_scale);
+    fprintf(f, "\n");
+    fprintf(f, "# Touch controls size %%: %d-%d (iOS on-screen controls, 100=default)\n",
+            PC_TOUCH_SCALE_MIN, PC_TOUCH_SCALE_MAX);
+    fprintf(f, "touch_scale = %d\n", g_pc_settings.touch_scale);
     fprintf(f, "\n");
     fprintf(f, "# Window size preset: 0=320x240, 1=480x360, 2=640x480, 3=960x720, 4=1280x960, 5=720x480, 6=custom\n");
     fprintf(f, "# Leave commented to auto-detect from the display.\n");
@@ -504,9 +516,9 @@ void pc_settings_load(void) {
         const int fps_hz[7] = {60, 50, 40, 30, 20, 0, 60};
         g_pc_fps_target = fps_hz[ti];
     }
-    printf("[Settings] Loaded %s: %dx%d fullscreen=%d vsync=%d msaa=%d preload=%d fps_target=%d render_scale=%d\n",
+    printf("[Settings] Loaded %s: %dx%d fullscreen=%d vsync=%d msaa=%d preload=%d fps_target=%d render_scale=%d touch_scale=%d\n",
            SETTINGS_FILE, g_pc_settings.window_width, g_pc_settings.window_height,
            g_pc_settings.fullscreen, g_pc_settings.vsync, g_pc_settings.msaa,
            g_pc_settings.preload_textures, g_pc_settings.fps_target,
-           g_pc_settings.render_scale);
+           g_pc_settings.render_scale, g_pc_settings.touch_scale);
 }

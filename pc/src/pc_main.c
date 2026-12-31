@@ -452,10 +452,26 @@ void pc_platform_update_window_size(void) {
     }
 #endif
 
+    /* Render scale: 1..200 %. <= 0 means "unset" -> 100. Values above 100
+     * supersample: the game renders into the offscreen render FBO (see
+     * pc_gx_begin_frame) at more than the window size and the present pass
+     * scales it down, so g_pc_render_w/h may exceed the window / iOS backing
+     * buffer (the FBO is its own texture, independent of the backing). */
     int scale = g_pc_settings.render_scale;
-    if (scale <= 0 || scale > 100) scale = 100;
+    if (scale <= 0) scale = 100;
+    if (scale > 200) scale = 200;
     g_pc_render_w = base_w * scale / 100;
     g_pc_render_h = base_h * scale / 100;
+    /* Keep the render target within the 4096 texture/renderbuffer limit
+     * (also the largest EFB copy pc_gx.c accepts), preserving aspect. */
+    if (g_pc_render_w > 4096) {
+        g_pc_render_h = (int)((long long)g_pc_render_h * 4096 / g_pc_render_w);
+        g_pc_render_w = 4096;
+    }
+    if (g_pc_render_h > 4096) {
+        g_pc_render_w = (int)((long long)g_pc_render_w * 4096 / g_pc_render_h);
+        g_pc_render_h = 4096;
+    }
     if (g_pc_render_w < 1) g_pc_render_w = 1;
     if (g_pc_render_h < 1) g_pc_render_h = 1;
 

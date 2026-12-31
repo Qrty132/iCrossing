@@ -28,6 +28,10 @@
 /* Releases every key that is currently held down by the overlay. */
 - (void)releaseAllKeys;
 
+/* Re-reads g_pc_settings.touch_scale and re-lays out / redraws the controls
+ * (releases held keys first). Main thread only. */
+- (void)updateTouchScale;
+
 @end
 
 #endif /* PC_IOS */

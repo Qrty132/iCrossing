@@ -54,9 +54,10 @@ static int s_efb_capture_count = 0;
 static GLuint s_efb_copy_fbo = 0; /* persistent FBO for GPU-side EFB copy */
 
 /* --- Render-to-texture FBO for render scale / resolution override ---
- * When g_pc_render_w < g_pc_window_w (or height), the game renders into this
- * FBO at the lower resolution, then pc_gx_blit_to_screen() upscales it to the
- * full window before the SDL buffer swap. */
+ * When g_pc_render_w != g_pc_window_w (or height), the game renders into this
+ * FBO at the render resolution (below the window for render_scale < 100,
+ * above it for > 100), then pc_gx_blit_to_screen() scales it to the full
+ * window before the SDL buffer swap. */
 static GLuint s_render_fbo = 0;
 static GLuint s_render_tex = 0;
 static GLuint s_render_rbo = 0;
@@ -562,10 +563,12 @@ void pc_gx_begin_frame(void) {
     pc_gx_update_aspect();
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, g_pc_render_w, g_pc_render_h);
-    /* Bind render FBO when game renders at sub-window resolution, or when
-     * the frame needs a present pass (rotated panel / GLES2 — see
-     * pc_gl_present_needed) */
-    if (g_pc_render_w < g_pc_window_w || g_pc_render_h < g_pc_window_h ||
+    /* Bind render FBO when the game renders at a different resolution than
+     * the window (render_scale < 100 downscales at present, > 100 supersamples
+     * and the present pass scales it down; an oversized viewport must never
+     * hit the default framebuffer), or when the frame needs a present pass
+     * (rotated panel / GLES2 — see pc_gl_present_needed) */
+    if (g_pc_render_w != g_pc_window_w || g_pc_render_h != g_pc_window_h ||
         pc_gl_present_needed()) {
         pc_gx_ensure_render_fbo(g_pc_render_w, g_pc_render_h);
         glBindFramebuffer(GL_FRAMEBUFFER, s_render_fbo);
@@ -644,7 +647,9 @@ void pc_gx_blit_to_screen(void) {
         glClear(GL_COLOR_BUFFER_BIT);
         float dw = (float)g_pc_window_w, dh = (float)g_pc_window_h;
         float dx = 0.0f, dy = 0.0f;
-        if (g_pc_scale_mode == 1) {
+        /* Center mode keeps 1:1 pixels, but a supersampled FBO (render_scale
+         * > 100) is larger than the window: fall back to stretch for it. */
+        if (g_pc_scale_mode == 1 && s_fbo_w <= g_pc_window_w && s_fbo_h <= g_pc_window_h) {
             dw = (float)s_fbo_w;
             dh = (float)s_fbo_h;
             dx = ((float)g_pc_window_w - dw) * 0.5f;
@@ -671,8 +676,9 @@ void pc_gx_blit_to_screen(void) {
 
     /* Compute destination rectangle */
     int dst_x, dst_y, dst_w, dst_h;
-    if (g_pc_scale_mode == 1) {
-        /* Center: preserve pixel size, pad with black bars */
+    if (g_pc_scale_mode == 1 && s_fbo_w <= g_pc_window_w && s_fbo_h <= g_pc_window_h) {
+        /* Center: preserve pixel size, pad with black bars (only when the
+         * FBO fits; supersampled FBOs are stretched down) */
         dst_w = s_fbo_w;
         dst_h = s_fbo_h;
         dst_x = (g_pc_window_w - dst_w) / 2;

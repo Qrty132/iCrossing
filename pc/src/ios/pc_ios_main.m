@@ -216,31 +216,43 @@ static void pc_ios_uncaught_exception(NSException* e) {
 
 /* ------------------------------------------------------------------------
  * PCSettingsPanelView: native UIKit settings panel (dimmed full-screen
- * backdrop + centered card) for show_fps / msaa / fps_target / render_scale,
- * so users do not have to edit settings.ini by hand.
+ * backdrop + centered card) for show_fps / msaa / fps_target / render_scale /
+ * touch_scale, so users do not have to edit settings.ini by hand.
  *
  * Runs on the main thread while the game thread keeps running. Writes are
  * plain int stores into g_pc_settings (the same ones the in-game menu does);
  * render_scale additionally queues an SDL_WINDOWEVENT_SIZE_CHANGED event so
  * pc_platform_update_window_size() runs on the game thread, where it belongs.
+ * touch_scale is applied live on the main thread (UIKit only, no GL).
  * The ini is written by the controller when the panel is closed.
  * ---------------------------------------------------------------------- */
-#define PC_SETTINGS_ROWS 4
+#define PC_SETTINGS_ROWS 5
 
 /* FPS target enum (pc_settings.h) -> Hz; same table as pc_overlay.c / pc_settings.c */
 static const int s_panel_fps_hz[7]  = {60, 50, 40, 30, 20, 0, 60};
 static const int s_panel_msaa[4]    = {0, 2, 4, 8};
-static const int s_panel_scale[4]   = {25, 50, 75, 100};
+/* Render scale % (pc_main.c accepts 1..200; values above 100 supersample). */
+#define PC_PANEL_SCALE_COUNT 7
+#define PC_PANEL_SCALE_100_INDEX 3
+static const int s_panel_scale[PC_PANEL_SCALE_COUNT] = {25, 50, 75, 100, 125, 150, 200};
+/* Touch controls scale % (within PC_TOUCH_SCALE_MIN..MAX). */
+#define PC_PANEL_TOUCH_COUNT 4
+#define PC_PANEL_TOUCH_100_INDEX 1
+static const int s_panel_touch[PC_PANEL_TOUCH_COUNT] = {75, 100, 125, 150};
 
 @interface PCSettingsPanelView : UIView {
     UISwitch*           _fpsSwitch;   /* owned by the view hierarchy */
     UISegmentedControl* _msaaSeg;
     UISegmentedControl* _fpsSeg;
     UISegmentedControl* _scaleSeg;
+    UISegmentedControl* _touchSeg;
+    UILabel*            _noteLabel;
+    PCTouchOverlayView* _touchView;   /* not retained; updated live */
     id                  _target;      /* not retained */
     SEL                 _action;
 }
 - (void)setTarget:(id)target action:(SEL)action;
+- (void)setTouchView:(PCTouchOverlayView*)view;
 - (void)syncFromSettings;
 @end
 
@@ -277,8 +289,8 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     /* Card size: fits 480x320 iPhone / iPod touch (with a margin), capped on iPad. */
     CGFloat cw = frame.size.width  - 20.0f; if (cw > 440.0f) cw = 440.0f;
     CGFloat ch = frame.size.height - 16.0f; if (ch > 290.0f) ch = 290.0f;
-    CGFloat titleH = 34.0f, doneH = 40.0f, padB = 10.0f;
-    CGFloat rh = (ch - titleH - doneH - padB - 6.0f) / PC_SETTINGS_ROWS;
+    CGFloat titleH = 34.0f, doneH = 40.0f, padB = 10.0f, noteH = 30.0f;
+    CGFloat rh = (ch - titleH - doneH - padB - noteH - 6.0f) / PC_SETTINGS_ROWS;
     if (rh > 48.0f) rh = 48.0f;
 
     UIView* card = [[UIView alloc] initWithFrame:CGRectMake(floorf((frame.size.width  - cw) * 0.5f),
@@ -340,9 +352,29 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     l3.frame = CGRectMake(12.0f, y, labW, rh);
     [card addSubview:l3];
     _scaleSeg = pc_panel_segmented(self, @selector(renderScaleChanged:),
-                                   [NSArray arrayWithObjects:@"25%", @"50%", @"75%", @"100%", nil]);
+                                   [NSArray arrayWithObjects:@"25%", @"50%", @"75%", @"100%",
+                                                             @"125%", @"150%", @"200%", nil]);
     _scaleSeg.frame = CGRectMake(ctlX, y + floorf((rh - segH) * 0.5f), ctlW, segH);
     [card addSubview:_scaleSeg];
+    y += rh;
+
+    /* Row 4: Touch controls scale (live) */
+    UILabel* l4 = pc_panel_label(@"Touch Scale", labFont, white, UITextAlignmentLeft);
+    l4.frame = CGRectMake(12.0f, y, labW, rh);
+    [card addSubview:l4];
+    _touchSeg = pc_panel_segmented(self, @selector(touchScaleChanged:),
+                                   [NSArray arrayWithObjects:@"75%", @"100%", @"125%", @"150%", nil]);
+    _touchSeg.frame = CGRectMake(ctlX, y + floorf((rh - segH) * 0.5f), ctlW, segH);
+    [card addSubview:_touchSeg];
+    y += rh;
+
+    /* Performance note (turns orange when MSAA and >100% scale are both on) */
+    _noteLabel = pc_panel_label(@"MSAA + render scale above 100% may cause slowdowns.",
+                                [UIFont systemFontOfSize:11.0f],
+                                [UIColor colorWithWhite:1.0f alpha:0.65f], UITextAlignmentCenter);
+    _noteLabel.numberOfLines = 2;
+    _noteLabel.frame = CGRectMake(12.0f, y + 2.0f, cw - 24.0f, noteH - 2.0f);
+    [card addSubview:_noteLabel];
 
     UIButton* done = [UIButton buttonWithType:UIButtonTypeRoundedRect];
     [done setTitle:@"Done" forState:UIControlStateNormal];
@@ -361,6 +393,17 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     _action = action;
 }
 
+- (void)setTouchView:(PCTouchOverlayView*)view {
+    _touchView = view;   /* not retained: owned by the view controller's hierarchy */
+}
+
+/* Highlight the performance note while the heavy combination is active. */
+- (void)updateNote {
+    BOOL heavy = (g_pc_settings.msaa > 0 && g_pc_settings.render_scale > 100);
+    _noteLabel.textColor = heavy ? [UIColor colorWithRed:1.0f green:0.65f blue:0.2f alpha:1.0f]
+                                 : [UIColor colorWithWhite:1.0f alpha:0.65f];
+}
+
 /* Reflect the live g_pc_settings values in the controls. */
 - (void)syncFromSettings {
     int i, sel;
@@ -375,9 +418,15 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     if (sel < 0 || sel > 6) sel = 6;
     _fpsSeg.selectedSegmentIndex = sel;
 
-    sel = 3;
-    for (i = 0; i < 4; i++) if (s_panel_scale[i] == g_pc_settings.render_scale) sel = i;
+    sel = PC_PANEL_SCALE_100_INDEX;
+    for (i = 0; i < PC_PANEL_SCALE_COUNT; i++) if (s_panel_scale[i] == g_pc_settings.render_scale) sel = i;
     _scaleSeg.selectedSegmentIndex = sel;
+
+    sel = PC_PANEL_TOUCH_100_INDEX;
+    for (i = 0; i < PC_PANEL_TOUCH_COUNT; i++) if (s_panel_touch[i] == g_pc_settings.touch_scale) sel = i;
+    _touchSeg.selectedSegmentIndex = sel;
+
+    [self updateNote];
 }
 
 - (void)fpsSwitchChanged:(id)sender {
@@ -387,6 +436,7 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
 - (void)msaaChanged:(id)sender {
     NSInteger i = ((UISegmentedControl*)sender).selectedSegmentIndex;
     if (i >= 0 && i < 4) g_pc_settings.msaa = s_panel_msaa[i];   /* applied on next launch */
+    [self updateNote];
 }
 
 - (void)fpsTargetChanged:(id)sender {
@@ -401,8 +451,9 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
 
 - (void)renderScaleChanged:(id)sender {
     NSInteger i = ((UISegmentedControl*)sender).selectedSegmentIndex;
-    if (i < 0 || i >= 4) return;
+    if (i < 0 || i >= PC_PANEL_SCALE_COUNT) return;
     g_pc_settings.render_scale = s_panel_scale[i];
+    [self updateNote];
 
     /* Recompute g_pc_render_w/h on the game thread (pc_platform_poll_events
      * handles SIZE_CHANGED with pc_platform_update_window_size()). */
@@ -412,6 +463,15 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
     ev.window.type = SDL_WINDOWEVENT;
     ev.window.event = SDL_WINDOWEVENT_SIZE_CHANGED;
     pc_ios_push_event(&ev);
+}
+
+/* Live: re-lays out the on-screen controls right away (main thread, UIKit
+ * only). The value is written to settings.ini when the panel is closed. */
+- (void)touchScaleChanged:(id)sender {
+    NSInteger i = ((UISegmentedControl*)sender).selectedSegmentIndex;
+    if (i < 0 || i >= PC_PANEL_TOUCH_COUNT) return;
+    g_pc_settings.touch_scale = s_panel_touch[i];
+    [_touchView updateTouchScale];
 }
 
 - (void)doneTapped:(id)sender {
@@ -482,6 +542,7 @@ static UISegmentedControl* pc_panel_segmented(id target, SEL action, NSArray* ti
 
     PCSettingsPanelView* p = [[PCSettingsPanelView alloc] initWithFrame:self.view.bounds];
     [p setTarget:self action:@selector(closeSettings:)];
+    [p setTouchView:_touchView];
     [self.view addSubview:p];
     _settingsPanel = p;
     [p release];
