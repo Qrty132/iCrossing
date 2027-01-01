@@ -34,6 +34,7 @@ typedef struct {
     u32 wrap_t;
     u32 min_filter;
     u8 external;     /* owned by texture pack, don't delete on eviction */
+    u8 wrap_clamp_only; /* uploaded NPOT at native size (resample OOM): clamp only */
 } TexCacheEntry;
 
 /* Bits-per-pixel for each GC texture format (8 for unknown as safe default) */
@@ -94,13 +95,100 @@ static u32 tlut_content_hash(const void* data, int tlut_fmt, int n_entries, int 
     return h;
 }
 
-/* GX wrap mode → GL. GLES2 without OES_texture_npot only allows
- * CLAMP_TO_EDGE on non-power-of-two textures (anything else samples black). */
-static GLenum gx_gl_wrap(u32 mode, int size) {
-    if (mode != 0 && !g_pc_has_npot && (size & (size - 1)) != 0)
-        return GL_CLAMP_TO_EDGE;
+/* GX wrap mode → GL, unconditionally (texture is POT or NPOT is supported). */
+static GLenum gx_gl_wrap_real(u32 mode) {
     return (mode == 2) ? GL_MIRRORED_REPEAT :
            (mode == 0) ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+}
+
+/* GX wrap mode → GL. GLES2 without OES_texture_npot only allows
+ * CLAMP_TO_EDGE on non-power-of-two textures (anything else samples black).
+ * Used for textures uploaded at native size (external hd_tex, or the OOM
+ * fallback); decoded NPOT textures are resampled to POT and use
+ * gx_gl_wrap_real(). */
+static GLenum gx_gl_wrap(u32 mode, int width, int height) {
+    int is_npot = ((width & (width - 1)) != 0) || ((height & (height - 1)) != 0);
+    if (mode != 0 && !g_pc_has_npot && is_npot)
+        return GL_CLAMP_TO_EDGE;
+    return gx_gl_wrap_real(mode);
+}
+
+/* Decoded NPOT textures on a device without OES_texture_npot get resampled
+ * to power-of-two before upload. */
+static int gx_needs_pot_resample(int width, int height) {
+    return !g_pc_has_npot &&
+           (((width & (width - 1)) != 0) || ((height & (height - 1)) != 0));
+}
+
+static int gx_next_pow2(int v) {
+    int p = 1;
+    while (p < v && p < 1024) p <<= 1;
+    return p;
+}
+
+/* Bilinear resample of a w x h RGBA8 buffer to pw x ph. Source coordinates
+ * are clamped to the edge. Colour is interpolated alpha-weighted so fully
+ * transparent texels (often black) don't darken edges of opaque neighbours.
+ * Returns a malloc'd buffer, or NULL on OOM. */
+static u8* gx_resample_pot(const u8* src, int w, int h, int pw, int ph) {
+    u8* dst = (u8*)malloc((size_t)pw * ph * 4);
+    if (!dst) return NULL;
+
+    for (int y = 0; y < ph; y++) {
+        float fy = ((float)y + 0.5f) * (float)h / (float)ph - 0.5f;
+        if (fy < 0.0f) fy = 0.0f;
+        if (fy > (float)(h - 1)) fy = (float)(h - 1);
+        int y0 = (int)fy;
+        int y1 = (y0 + 1 < h) ? y0 + 1 : y0;
+        float ty = fy - (float)y0;
+
+        for (int x = 0; x < pw; x++) {
+            float fx = ((float)x + 0.5f) * (float)w / (float)pw - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            if (fx > (float)(w - 1)) fx = (float)(w - 1);
+            int x0 = (int)fx;
+            int x1 = (x0 + 1 < w) ? x0 + 1 : x0;
+            float tx = fx - (float)x0;
+
+            const u8* p[4] = {
+                src + ((size_t)y0 * w + x0) * 4, src + ((size_t)y0 * w + x1) * 4,
+                src + ((size_t)y1 * w + x0) * 4, src + ((size_t)y1 * w + x1) * 4,
+            };
+            float wt[4] = {
+                (1.0f - tx) * (1.0f - ty), tx * (1.0f - ty),
+                (1.0f - tx) * ty,          tx * ty,
+            };
+
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f, aw_sum = 0.0f;
+            for (int i = 0; i < 4; i++) {
+                float aw = wt[i] * (float)p[i][3];
+                r += aw * (float)p[i][0];
+                g += aw * (float)p[i][1];
+                b += aw * (float)p[i][2];
+                aw_sum += aw;
+            }
+            a = aw_sum;
+
+            u8* d = dst + ((size_t)y * pw + x) * 4;
+            if (aw_sum > 0.0f) {
+                float inv = 1.0f / aw_sum;
+                int ir = (int)(r * inv + 0.5f);
+                int ig = (int)(g * inv + 0.5f);
+                int ib = (int)(b * inv + 0.5f);
+                int ia = (int)(a + 0.5f);
+                d[0] = (u8)(ir > 255 ? 255 : ir);
+                d[1] = (u8)(ig > 255 ? 255 : ig);
+                d[2] = (u8)(ib > 255 ? 255 : ib);
+                d[3] = (u8)(ia > 255 ? 255 : ia);
+            } else {
+                /* fully transparent neighbourhood: keep nearest texel colour */
+                const u8* n = src + ((size_t)((ty < 0.5f) ? y0 : y1) * w +
+                                     ((tx < 0.5f) ? x0 : x1)) * 4;
+                d[0] = n[0]; d[1] = n[1]; d[2] = n[2]; d[3] = 0;
+            }
+        }
+    }
+    return dst;
 }
 
 /* --- Compact texture upload (GLES2 / Miyoo A30, 2026-10-07) ---
@@ -237,10 +325,12 @@ static void gx_upload_rgba(int w, int h, const u8* rgba) {
         u32 total = 0;
         for (int k = 0; k < TEX16_N; k++) total += s_tex16_count[k];
         /* log at 16/32/64/128, then every 256 uploads */
-        if (g_pc_verbose && (total & 255) == 0 || (g_pc_verbose && total >= 16 && total < 256 && (total & (total - 1)) == 0))
+        if (g_pc_verbose && (((total & 255) == 0) ||
+                             (total >= 16 && total < 256 && (total & (total - 1)) == 0)))
             printf("[PC/TEX] compact upload: %u tex (L %u LA %u 565 %u 5551 %u 4444 %u RGBA8 %u), %.1f MB -> %.1f MB\n",
-                   total, s_tex16_count[TEX16_L], s_tex16_count[TEX16_LA], s_tex16_count[TEX16_565],
-                   s_tex16_count[TEX16_5551], s_tex16_count[TEX16_4444], s_tex16_count[TEX16_RGBA8],
+                   (unsigned)total, (unsigned)s_tex16_count[TEX16_L], (unsigned)s_tex16_count[TEX16_LA],
+                   (unsigned)s_tex16_count[TEX16_565], (unsigned)s_tex16_count[TEX16_5551],
+                   (unsigned)s_tex16_count[TEX16_4444], (unsigned)s_tex16_count[TEX16_RGBA8],
                    (double)s_tex16_bytes_in / 1048576.0, (double)s_tex16_bytes_out / 1048576.0);
     }
 }
@@ -339,6 +429,7 @@ static TexCacheEntry* tex_cache_insert(u32 data_ptr, int w, int h, u32 fmt, u32 
     e->wrap_t = 0xFFFFFFFF;
     e->min_filter = 0xFFFFFFFF;
     e->external = 0;
+    e->wrap_clamp_only = 0;
     tex_index_insert(tex_cache_count - 1);
     return e;
 }
@@ -1108,8 +1199,11 @@ void GXLoadTexObj(void* obj, u32 id) {
 
         /* update wrap/filter if changed */
         if (cached->wrap_s != wrap_s || cached->wrap_t != wrap_t) {
-            GLenum gl_ws = gx_gl_wrap(wrap_s, width);
-            GLenum gl_wt = gx_gl_wrap(wrap_t, height);
+            /* decoded NPOT textures were resampled to POT (real wrap is safe);
+             * the rare OOM native-size fallback is flagged via wrap_clamp_only */
+            int real_ok = !cached->external && !cached->wrap_clamp_only;
+            GLenum gl_ws = real_ok ? gx_gl_wrap_real(wrap_s) : gx_gl_wrap(wrap_s, width, height);
+            GLenum gl_wt = real_ok ? gx_gl_wrap_real(wrap_t) : gx_gl_wrap(wrap_t, width, height);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl_ws);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl_wt);
             cached->wrap_s = wrap_s;
@@ -1156,8 +1250,8 @@ void GXLoadTexObj(void* obj, u32 id) {
                                                &hd_w, &hd_h);
         if (hd_tex) {
             glBindTexture(GL_TEXTURE_2D, hd_tex);
-            GLenum gl_ws = gx_gl_wrap(wrap_s, hd_w);
-            GLenum gl_wt = gx_gl_wrap(wrap_t, hd_h);
+            GLenum gl_ws = gx_gl_wrap(wrap_s, hd_w, hd_h);
+            GLenum gl_wt = gx_gl_wrap(wrap_t, hd_w, hd_h);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl_ws);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl_wt);
 
@@ -1218,6 +1312,10 @@ void GXLoadTexObj(void* obj, u32 id) {
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
 
+    /* cleared only when an NPOT texture is uploaded at native size without
+     * NPOT support (resample OOM fallback), forcing clamp-to-edge */
+    int wrap_real_ok = 1;
+
     if (image_ptr && width > 0 && height > 0 && width <= 1024 && height <= 1024) {
         u8* rgba = (u8*)malloc(width * height * 4);
         if (rgba) {
@@ -1238,7 +1336,21 @@ void GXLoadTexObj(void* obj, u32 id) {
             }
 
             decode_gc_texture(image_ptr, rgba, width, height, format, palette);
-            gx_upload_rgba(width, height, rgba);
+            if (gx_needs_pot_resample(width, height)) {
+                int pw = gx_next_pow2(width);
+                int ph = gx_next_pow2(height);
+                u8* pot_rgba = gx_resample_pot(rgba, width, height, pw, ph);
+                if (pot_rgba) {
+                    gx_upload_rgba(pw, ph, pot_rgba);
+                    free(pot_rgba);
+                } else {
+                    /* OOM: native-size upload, clamp only */
+                    gx_upload_rgba(width, height, rgba);
+                    wrap_real_ok = 0;
+                }
+            } else {
+                gx_upload_rgba(width, height, rgba);
+            }
             PC_GL_CHECK("glTexImage2D");
             free(rgba);
         } else {
@@ -1257,8 +1369,8 @@ void GXLoadTexObj(void* obj, u32 id) {
     }
 
     {
-        GLenum gl_ws = gx_gl_wrap(wrap_s, width);
-        GLenum gl_wt = gx_gl_wrap(wrap_t, height);
+        GLenum gl_ws = wrap_real_ok ? gx_gl_wrap_real(wrap_s) : gx_gl_wrap(wrap_s, width, height);
+        GLenum gl_wt = wrap_real_ok ? gx_gl_wrap_real(wrap_t) : gx_gl_wrap(wrap_t, width, height);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gl_ws);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gl_wt);
     }
@@ -1266,6 +1378,7 @@ void GXLoadTexObj(void* obj, u32 id) {
     /* insert into cache */
     TexCacheEntry* entry = tex_cache_insert(o[TEXOBJ_IMAGE_PTR], width, height, format, tlut_key,
                                             tlut_ptr_key, tlut_hash_key, hash, tex);
+    entry->wrap_clamp_only = wrap_real_ok ? 0 : 1;
     entry->wrap_s = wrap_s;
     entry->wrap_t = wrap_t;
     entry->min_filter = filter_mode;

@@ -3817,7 +3817,23 @@ void emu64::dl_G_SETTILESIZE() {
 
 #ifdef TARGET_PC
 extern "C" void pc_gx_tlut_set_native_le(unsigned int idx);
-extern "C" u16 s_tlut_first_word[16];
+
+/* Per-slot TLUT content tracking (FNV-1a of all entries + entry count). Comparing
+ * only the first entry misses palette swaps where entry 0 is unchanged. */
+static u32 s_tlut_hash[16];
+static u16 s_tlut_count[16];
+
+static u32 emu64_tlut_hash(const void* data, u32 count) {
+    const u8* p = (const u8*)data;
+    u32 h = 0x811c9dc5u;
+    u32 i;
+
+    for (i = 0; i < count * 2; i++) {
+        h ^= p[i];
+        h *= 0x01000193u;
+    }
+    return h;
+}
 #endif
 
 void emu64::dl_G_LOADTLUT() {
@@ -3838,23 +3854,26 @@ void emu64::dl_G_LOADTLUT() {
             tlut_name = loadtlut_dol->tlut_name;
             tlut_addr = (void*)this->seg2k0(loadtlut_dol->tlut_addr);
 
-            if (tlut_addr == this->tlut_addresses[tlut_name]) {
+            bool need_reload = (tlut_addr != this->tlut_addresses[tlut_name]);
+
+            if (!need_reload) {
                 /* Translation: ### Same TLUT address */
                 EMU64_INFO("### 同じTLUTアドレスです\n");
 #ifdef TARGET_PC
                 /* On PC, the game reuses memory buffers — same address can hold
                  * different TLUT data (e.g., different NPC clothing palettes).
                  * GC hardware always re-DMA'd, so the skip was harmless there.
-                 * On PC we must detect content changes and force a reload. */
+                 * On PC we must detect content changes and reload on this draw. */
                 if (tlut_addr != nullptr) {
-                    u16 first = *(u16*)tlut_addr;
-                    if (s_tlut_first_word[tlut_name] != first) {
-                        s_tlut_first_word[tlut_name] = first;
-                        this->tlut_addresses[tlut_name] = nullptr;
+                    if (s_tlut_count[tlut_name] != count ||
+                        s_tlut_hash[tlut_name] != emu64_tlut_hash(tlut_addr, count)) {
+                        need_reload = true;
                     }
                 }
 #endif
-            } else { /* tlut_addr != this->tlut_addresses[tlut_name] */
+            }
+
+            if (need_reload) {
                 aligned_addr = tlut_addr;
 
                 this->tlut_addresses[tlut_name] = tlut_addr;
@@ -3876,7 +3895,8 @@ void emu64::dl_G_LOADTLUT() {
                     GXLoadTlut(&this->tlut_objs[tlut_name], tlut_name);
 #ifdef TARGET_PC
                     pc_gx_tlut_set_native_le(tlut_name);
-                    s_tlut_first_word[tlut_name] = *(u16*)aligned_addr;
+                    s_tlut_count[tlut_name] = count;
+                    s_tlut_hash[tlut_name] = emu64_tlut_hash(aligned_addr, count);
 #endif
 
                     EMU64_INFOF("GXInitTlutObj %08x %d pal_no=%d\n", tlut_addr, count, tlut_name);
@@ -3896,7 +3916,9 @@ void emu64::dl_G_LOADTLUT() {
             u32 addr = this->now_setimg.setimg2.imgaddr;
             u32 tlut_name = (settile_p->tmem / 16) & 0xF;
 
-            if (addr == (u32)this->tlut_addresses[tlut_name]) {
+            bool need_reload = (addr != (u32)this->tlut_addresses[tlut_name]);
+
+            if (!need_reload) {
                 /* Translation: ### Same TLUT address %08x %d */
                 EMU64_INFOF("### 同じTLUTアドレスです %08x %d\n", addr, tlut_name);
 #ifdef TARGET_PC
@@ -3904,14 +3926,15 @@ void emu64::dl_G_LOADTLUT() {
                  * Note: addr here is already a direct pointer (not a segment address),
                  * so do NOT call seg2k0() — just cast directly. */
                 if (addr != 0) {
-                    u16 first = *(u16*)(uintptr_t)addr;
-                    if (s_tlut_first_word[tlut_name] != first) {
-                        s_tlut_first_word[tlut_name] = first;
-                        this->tlut_addresses[tlut_name] = nullptr;
+                    if (s_tlut_count[tlut_name] != count ||
+                        s_tlut_hash[tlut_name] != emu64_tlut_hash((const void*)(uintptr_t)addr, count)) {
+                        need_reload = true;
                     }
                 }
 #endif
-            } else {
+            }
+
+            if (need_reload) {
                 /* Convert TLUT */
                 if (this->now_setimg.setimg2.isDolphin) {
                     tlut = (void*)addr;
@@ -3928,6 +3951,9 @@ void emu64::dl_G_LOADTLUT() {
                         GXLoadTlut(&this->tlut_objs[tlut_name], tlut_name);
 #ifdef TARGET_PC
                         pc_gx_tlut_set_native_le(tlut_name);
+                        /* Track source content (not the converted buffer) for this slot */
+                        s_tlut_count[tlut_name] = count;
+                        s_tlut_hash[tlut_name] = emu64_tlut_hash((const void*)(uintptr_t)addr, count);
 #endif
 
                         EMU64_INFOF("GXInitTlutObj %08x %d pal_no=%d\n", addr, (u16)count, tlut_name);
