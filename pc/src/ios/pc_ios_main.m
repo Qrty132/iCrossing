@@ -85,10 +85,13 @@ static int    s_argc = 0;
 static char** s_argv = NULL;
 
 /* ------------------------------------------------------------------------
- * Debug log: stdout/stderr are redirected to Documents/ac_debug.log at the
- * very start of main() (unbuffered), since a device launched over SSH has no
- * usable stderr and may die without a CrashReporter log.
+ * Debug log (build with -DPC_IOS_DEBUG_LOG; OFF in normal Release builds so
+ * nothing is written to flash): stdout/stderr are redirected to
+ * Documents/ac_debug.log at the very start of main() (unbuffered), since a
+ * device launched over SSH has no usable stderr and may die without a
+ * CrashReporter log.
  * ---------------------------------------------------------------------- */
+#ifdef PC_IOS_DEBUG_LOG
 static void pc_ios_redirect_output(void) {
     char path[1024];
     const char* home = getenv("HOME");
@@ -118,6 +121,7 @@ static void pc_ios_redirect_output(void) {
     }
     fprintf(stderr, "[PC] log opened: %s\n", path);
 }
+#endif /* PC_IOS_DEBUG_LOG */
 
 /* ------------------------------------------------------------------------
  * ROM directory lookup. A disc image is searched for, in order, in:
@@ -772,7 +776,9 @@ static void pc_ios_start_game_thread(void) {
  * main
  * ---------------------------------------------------------------------- */
 int main(int argc, char* argv[]) {
+#ifdef PC_IOS_DEBUG_LOG
     pc_ios_redirect_output();
+#endif
     fprintf(stderr, "[PC] main (argc=%d)\n", argc);
     s_argc = argc;
     s_argv = argv;

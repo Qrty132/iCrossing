@@ -265,6 +265,26 @@ static void apply_setting(const char* key, const char* value) {
     }
 }
 
+/* iOS chdir()s into the app bundle (pc_ios_main.m), which is read-only for the
+ * `mobile` user, so a relative "settings.ini" can never be written there.
+ * Keep the writable copy in $HOME/Documents (next to ac_debug.log). */
+static const char* settings_path(void) {
+    static char path[1024];
+    static int init = 0;
+    if (!init) {
+        init = 1;
+        snprintf(path, sizeof(path), "%s", SETTINGS_FILE);
+#ifdef PC_IOS
+        {
+            const char* home = getenv("HOME");
+            if (home && home[0])
+                snprintf(path, sizeof(path), "%s/Documents/%s", home, SETTINGS_FILE);
+        }
+#endif
+    }
+    return path;
+}
+
 static void write_defaults(const char* path) {
     FILE* f = fopen(path, "w");
     if (f) {
@@ -274,9 +294,9 @@ static void write_defaults(const char* path) {
 }
 
 void pc_settings_save(void) {
-    FILE* f = fopen(SETTINGS_FILE, "w");
+    FILE* f = fopen(settings_path(), "w");
     if (!f) {
-        printf("[Settings] Failed to write %s\n", SETTINGS_FILE);
+        printf("[Settings] Failed to write %s\n", settings_path());
         return;
     }
     /* Keep resolution in auto-detect mode unless it was set in the ini or
@@ -377,7 +397,7 @@ void pc_settings_save(void) {
     fprintf(f, "# NES emulator aspect ratio: 0 = stretch to fullscreen, 1 = 4:3 pillarbox\n");
     fprintf(f, "nes_aspect = %d\n", g_pc_settings.nes_aspect);
     fclose(f);
-    printf("[Settings] Saved %s\n", SETTINGS_FILE);
+    printf("[Settings] Saved %s\n", settings_path());
 }
 
 int pc_settings_get_nes_aspect(void) {
@@ -480,10 +500,14 @@ void pc_settings_apply(void) {
 }
 
 void pc_settings_load(void) {
-    FILE* f = fopen(SETTINGS_FILE, "r");
+    FILE* f = fopen(settings_path(), "r");
+#ifdef PC_IOS
+    /* No Documents copy yet: fall back to a settings.ini shipped in the bundle. */
+    if (!f) f = fopen(SETTINGS_FILE, "r");
+#endif
     if (!f) {
-        write_defaults(SETTINGS_FILE);
-        printf("[Settings] Created default %s\n", SETTINGS_FILE);
+        write_defaults(settings_path());
+        printf("[Settings] Created default %s\n", settings_path());
         return;
     }
 
@@ -517,7 +541,7 @@ void pc_settings_load(void) {
         g_pc_fps_target = fps_hz[ti];
     }
     printf("[Settings] Loaded %s: %dx%d fullscreen=%d vsync=%d msaa=%d preload=%d fps_target=%d render_scale=%d touch_scale=%d\n",
-           SETTINGS_FILE, g_pc_settings.window_width, g_pc_settings.window_height,
+           settings_path(), g_pc_settings.window_width, g_pc_settings.window_height,
            g_pc_settings.fullscreen, g_pc_settings.vsync, g_pc_settings.msaa,
            g_pc_settings.preload_textures, g_pc_settings.fps_target,
            g_pc_settings.render_scale, g_pc_settings.touch_scale);

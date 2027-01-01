@@ -397,7 +397,7 @@ static void pc_gx_dirty_all(void) {
  * ~2000 flushes poll glGetError and drop to the legacy per-flush orphan
  * path (with a log line) if the driver rejects any of it.
  * PC_NO_STREAM_VBO=1 forces the legacy path. */
-#define PC_GX_STREAM_VERTS (128 * 1024)  /* 128k verts * 48B = 6MB */
+#define PC_GX_STREAM_VERTS (128 * 1024)  /* 128k verts * 36B = 4.5MB */
 static int        s_stream_vbo = 1;
 static int        s_stream_subdata = 0;   /* force glBufferSubData upload */
 static int        s_has_base_vertex = 0;
@@ -515,16 +515,24 @@ void pc_gx_init(void) {
         quad_index_buf[q * 6 + 5] = base + 3;
     }
 
+#if !PC_GX_CLIENT_ARRAYS
     glGenVertexArrays(1, &g_gx.vao);
+#endif
     glGenBuffers(1, &g_gx.vbo);
     glGenBuffers(1, &g_gx.ebo);
 
     /* VAO setup: attrib pointers persist since PCGXVertex layout and VBO ID never change */
-    glBindVertexArray(g_gx.vao);
 #if PC_GX_CLIENT_ARRAYS
-    /* Client-side vertex arrays: no GX VBO is bound or allocated. */
+    /* Client-side vertex arrays: no GX VBO is bound or allocated, and the
+     * DEFAULT vertex array (0) must be bound. OES_vertex_array_object makes
+     * glVertexAttribPointer with a non-NULL client pointer and
+     * GL_ARRAY_BUFFER=0 an INVALID_OPERATION (0x0502) while a non-zero VAO is
+     * bound — the pointers were silently never set (iPhone 4S / SGX 543:
+     * black screen, gx=0.2ms). VAO 0 legally holds client arrays. */
+    glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 #else
+    glBindVertexArray(g_gx.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
 
     glBufferData(GL_ARRAY_BUFFER,
@@ -576,8 +584,10 @@ static void upload_mat3_rowmajor(GLint loc, const float* m) {
 
 void pc_gx_rebind_vertex_state(void) {
     if (!g_gx.vbo) return;  /* before pc_gx_init */
-    glBindVertexArray(g_gx.vao);
 #if PC_GX_CLIENT_ARRAYS
+    /* Default VAO only (see pc_gx_init): client pointers are invalid in a
+     * non-zero VAO. */
+    glBindVertexArray(0);
     /* Client-side arrays: never bind the GX VBO. Another component (overlay,
      * present quad) may have left its own VBO bound, and glVertexAttribPointer
      * captures the current GL_ARRAY_BUFFER — so bind 0 and always re-specify
@@ -589,6 +599,7 @@ void pc_gx_rebind_vertex_state(void) {
     pc_gx_set_attrib_base(0);
     return;
 #else
+    glBindVertexArray(g_gx.vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_gx.vbo);
 #endif
     if (!g_pc_has_vao) {
@@ -893,14 +904,8 @@ void GXPosition3f32(f32 x, f32 y, f32 z) {
         g_gx.current_vertex.color0[1] = cg;
         g_gx.current_vertex.color0[2] = cb;
         g_gx.current_vertex.color0[3] = ca;
-        g_gx.current_vertex.color1[0] = 0;
-        g_gx.current_vertex.color1[1] = 0;
-        g_gx.current_vertex.color1[2] = 0;
-        g_gx.current_vertex.color1[3] = 0;
-        g_gx.current_vertex.texcoord[0][0] = 0;
-        g_gx.current_vertex.texcoord[0][1] = 0;
-        g_gx.current_vertex.texcoord[1][0] = 0;
-        g_gx.current_vertex.texcoord[1][1] = 0;
+        g_gx.current_vertex.texcoord[0] = 0;
+        g_gx.current_vertex.texcoord[1] = 0;
     }
 
     g_gx.current_vertex.position[0] = x;
@@ -976,8 +981,8 @@ void GXColor4f32(float r, float g, float b, float a) {
 
 void GXTexCoord2f32(f32 s, f32 t) {
     /* Channel 0 only — emu64 emits one texcoord; multi-tex uses matrix transforms */
-    g_gx.current_vertex.texcoord[0][0] = s;
-    g_gx.current_vertex.texcoord[0][1] = t;
+    g_gx.current_vertex.texcoord[0] = s;
+    g_gx.current_vertex.texcoord[1] = t;
 }
 void GXTexCoord2u16(u16 s, u16 t) { GXTexCoord2f32((f32)s, (f32)t); }
 void GXTexCoord2s16(s16 s, s16 t) {
@@ -1375,22 +1380,51 @@ void pc_gx_flush_vertices(void) {
             loc = UL(alpha_lighting_enabled); if (loc >= 0) glUniform1i(loc, g_gx.chan_ctrl_enable[1]);
             loc = UL(alpha_mat_src); if (loc >= 0) glUniform1i(loc, g_gx.chan_ctrl_mat_src[1]);
             /* Per-vertex lighting: upload light mask, diff/attn functions, and per-light data */
-            loc = UL(light_mask); if (loc >= 0) glUniform1i(loc, g_gx.chan_ctrl_light_mask[0]);
             loc = UL(diff_fn);   if (loc >= 0) glUniform1i(loc, g_gx.chan_ctrl_diff_fn[0]);
             loc = UL(attn_fn);   if (loc >= 0) glUniform1i(loc, g_gx.chan_ctrl_attn_fn[0]);
             {
                 int li;
                 u32 mask = (u32)g_gx.chan_ctrl_light_mask[0];
+                /* GLES2 (default_es2.vert): u_light_mask carries the COUNT of
+                 * active lights and the lights are packed into slots
+                 * 0..n-1, so the vertex shader loops `i < n` with no float
+                 * mod/floor bit-peeling. Desktop/GLES3 keep the bitmask. */
+                int slot = 0;
+                /* default_es2.vert reads u_light_dir/a/k only when
+                 * u_attn_fn == GX_AF_SPOT (1). attn_fn changes go through
+                 * GXSetChanCtrl -> DIRTY_LIGHTING, so skipping is safe and
+                 * saves 3 glUniform3fv per active light. Desktop/GLES3 keep
+                 * uploading unconditionally. */
+                const int up_spot = !g_pc_gles2 || g_gx.chan_ctrl_attn_fn[0] == GX_AF_SPOT;
+                loc = UL(light_mask);
+                if (loc >= 0)
+                    glUniform1i(loc, g_pc_gles2 ? __builtin_popcount(mask & 0xFFu)
+                                                : g_gx.chan_ctrl_light_mask[0]);
                 for (li = 0; li < 8; li++) {
                     if (mask & (1u << li)) {
+                        const int ui = g_pc_gles2 ? slot++ : li;
                         float a_vec[3], k_vec[3];
-                        loc = g_gx.uloc.light_pos[li];   if (loc >= 0) glUniform3fv(loc, 1, g_gx.lights[li].pos);
-                        loc = g_gx.uloc.light_color[li];  if (loc >= 0) glUniform4fv(loc, 1, g_gx.lights[li].color);
-                        loc = g_gx.uloc.light_dir[li];   if (loc >= 0) glUniform3fv(loc, 1, g_gx.lights[li].dir);
+                        loc = g_gx.uloc.light_pos[ui];   if (loc >= 0) glUniform3fv(loc, 1, g_gx.lights[li].pos);
+                        loc = g_gx.uloc.light_color[ui];  if (loc >= 0) glUniform4fv(loc, 1, g_gx.lights[li].color);
+                        if (!up_spot) continue;
+                        loc = g_gx.uloc.light_dir[ui];
+                        if (loc >= 0) {
+                            /* Normalize on the CPU (per light-dirty upload, not per
+                             * vertex). g_gx.lights[].dir stays raw for dedup; a
+                             * zero/degenerate vector is sent as zero = no spot term. */
+                            const float* d = g_gx.lights[li].dir;
+                            float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                            float nd[3] = { 0.0f, 0.0f, 0.0f };
+                            if (dl > 0.0001f) {
+                                float inv = 1.0f / dl;
+                                nd[0] = d[0] * inv; nd[1] = d[1] * inv; nd[2] = d[2] * inv;
+                            }
+                            glUniform3fv(loc, 1, nd);
+                        }
                         a_vec[0] = g_gx.lights[li].a0; a_vec[1] = g_gx.lights[li].a1; a_vec[2] = g_gx.lights[li].a2;
                         k_vec[0] = g_gx.lights[li].k0; k_vec[1] = g_gx.lights[li].k1; k_vec[2] = g_gx.lights[li].k2;
-                        loc = g_gx.uloc.light_a[li];     if (loc >= 0) glUniform3fv(loc, 1, a_vec);
-                        loc = g_gx.uloc.light_k[li];     if (loc >= 0) glUniform3fv(loc, 1, k_vec);
+                        loc = g_gx.uloc.light_a[ui];     if (loc >= 0) glUniform3fv(loc, 1, a_vec);
+                        loc = g_gx.uloc.light_k[ui];     if (loc >= 0) glUniform3fv(loc, 1, k_vec);
                     }
                 }
             }
@@ -1555,6 +1589,7 @@ void pc_gx_flush_vertices(void) {
         }
     }
 
+
     /* Draw bounds check. A draw must have count > 0 and
      * must not read past the vertices of this batch / the backing store:
      *   - client arrays: the CPU vertex_buffer (PC_GX_MAX_VERTS verts)
@@ -1634,11 +1669,17 @@ void pc_gx_flush_vertices(void) {
                 pc_gx_set_attrib_base(0);
         }
     } else {
-        /* Probe finished (or streaming off): keep a sparse sample of draw
-         * errors — the first 200 flushes, then every 512th. */
+        /* Probe finished (or streaming off): glGetError stalls a deferred
+         * renderer (SGX 535), so on iOS GLES only the first 32 flushes are
+         * checked. Elsewhere keep the sparse sample: first 200, then every
+         * 512th. PC_DIAG_GL_EVERY_FLUSH restores the sparse sample on iOS. */
         static unsigned s_diag_flush_n = 0;
         s_diag_flush_n++;
+#if PC_GX_CLIENT_ARRAYS && !defined(PC_DIAG_GL_EVERY_FLUSH)
+        if (s_diag_flush_n <= 32)
+#else
         if (s_diag_flush_n <= 200 || (s_diag_flush_n & 511u) == 0)
+#endif
             pc_gx_diag_gl_read("flush draw");
     }
 

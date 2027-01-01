@@ -150,9 +150,9 @@ void VIWaitForRetrace(void) {
     /* Snapshot GL timing before reporting */
     pc_gx_frame_timing_snapshot();
 
-    /* --- Lightweight per-frame timing log (stderr, always on) ---
-     * Printed every 10 render frames, or whenever a frame's work (logic + GX +
-     * present, excluding the pacing wait) exceeds 100 ms. Buckets:
+#ifdef PC_PERF_LOG
+    /* --- Lightweight per-frame timing log (stderr, -DPC_PERF_LOG only) ---
+     * Printed every 60 render frames. Buckets:
      *   cpu     = game logic / everything before present, minus GX flush time
      *   gx      = pc_gx.c flush: state/uniform upload, VBO upload, draw calls
      *             (shader compile time is subtracted out into its own bucket)
@@ -174,15 +174,15 @@ void VIWaitForRetrace(void) {
         double work_ms    = batch_ms + present_ms;
 
         s_diag_frames++;
-        if (work_ms > 100.0 || (s_diag_frames % 10) == 0) {
+        if ((s_diag_frames % 60) == 0) {
             fprintf(stderr,
                     "[PC/FRAME] #%u%s work=%.1fms: cpu=%.1f gx=%.1f (draws=%d) shader=%.1f (n=%d) present=%.1f | pace=%.1f tex=%.1f\n",
                     pc_frame_counter, work_ms > 100.0 ? " SLOW" : "", work_ms,
                     cpu_ms, gx_ms, pc_gx_draw_call_count, shader_ms, compile_n,
                     present_ms, pace_ms, (double)pc_gx_texload_time_us / 1000.0);
-            pc_gx_diag_gl_check_frame("frame end");
         }
     }
+#endif /* PC_PERF_LOG */
 
     /* Adaptive stutter detection: only log frames significantly above average */
     {

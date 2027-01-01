@@ -21,7 +21,7 @@ set(CMAKE_OBJC_COMPILER /usr/bin/clang)
 
 set(PC_IOS ON CACHE BOOL "Building for iOS 3 armv7" FORCE)
 
-set(_ios3_common "-miphoneos-version-min=3.1.3 -DPC_IOS -DPC_USE_GLES")
+set(_ios3_common "-miphoneos-version-min=3.1.3 -mcpu=cortex-a8 -mfpu=neon -DPC_IOS -DPC_USE_GLES")
 set(CMAKE_C_FLAGS_INIT    "${_ios3_common}")
 set(CMAKE_OBJC_FLAGS_INIT "${_ios3_common} -fno-objc-arc")
 set(CMAKE_CXX_FLAGS_INIT  "${_ios3_common} -nostdinc++ -fno-exceptions -fno-rtti")

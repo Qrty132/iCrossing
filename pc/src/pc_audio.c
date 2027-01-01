@@ -40,7 +40,22 @@ static int pc_audio_producer_func(void* data) {
     while (SDL_AtomicGet(&audio_thread_running)) {
         int fill = pc_audio_get_buffer_fill();
         if (fill < AUDIO_PRODUCE_THRESHOLD) {
+            static Uint64 s_win_start = 0, s_mix_acc = 0;
+            static int s_mix_n = 0;
+            Uint64 freq = SDL_GetPerformanceFrequency();
+            Uint64 t0 = SDL_GetPerformanceCounter();
+            if (s_win_start == 0) s_win_start = t0;
             pc_audio_process_frame();
+            Uint64 now = SDL_GetPerformanceCounter();
+            s_mix_acc += now - t0;
+            s_mix_n++;
+            if (freq > 0 && (now - s_win_start) >= freq) {
+                double mix_ms = (double)s_mix_acc * 1000.0 / (double)freq;
+                double win_ms = (double)(now - s_win_start) * 1000.0 / (double)freq;
+                fprintf(stderr, "[AUDIO] %d calls, %.2fms/call, %.1f%% core\n",
+                        s_mix_n, mix_ms / s_mix_n, mix_ms * 100.0 / win_ms);
+                s_mix_acc = 0; s_mix_n = 0; s_win_start = now;
+            }
         } else {
             SDL_Delay(1);
         }
