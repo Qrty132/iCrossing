@@ -566,6 +566,16 @@ set_source_files_properties(${_JAUDIO_C_FILES}
     PROPERTIES COMPILE_OPTIONS "${DECOMP_C11_WARN_FLAGS}"
 )
 
+# Optimize jaudio_NES (59 files running unoptimized -O0 DSP on a background
+# thread) while preserving DECOMP_C11_WARN_FLAGS for C and C++ TUs.
+file(GLOB _JAUDIO_OPT_FILES
+    "${DECOMP_ROOT}/src/static/jaudio_NES/game/*.c"
+    "${DECOMP_ROOT}/src/static/jaudio_NES/internal/*.c"
+)
+set_source_files_properties(${_JAUDIO_OPT_FILES}
+    PROPERTIES COMPILE_OPTIONS "${DECOMP_C11_WARN_FLAGS};-O2;-fno-strict-aliasing;-fwrapv;-fno-delete-null-pointer-checks;${PC_GCC_ONLY_FLAGS_LIST};-fno-strict-overflow"
+)
+
 set_source_files_properties(${GAME_CXX_SOURCES}
     PROPERTIES COMPILE_OPTIONS "${DECOMP_CXX_WARN_FLAGS}"
 )

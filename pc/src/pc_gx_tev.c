@@ -8,6 +8,8 @@
 #include "pc_gx_internal.h"
 #include "pc_gl_compat.h"
 #include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /* --- file I/O --- */
 
@@ -689,7 +691,7 @@ static u32 sdc_driver_hash(void) {
      * be loaded by a GLES3 run on the same driver or vice versa — happens
      * with PC_GLES2=1 on a 3.x context. GLES3 hash left unchanged. */
     if (g_pc_gles2)
-        h = (h ^ 0x33u) * 0x01000193u;  /* bump on GLES2-only shader changes */
+        h = (h ^ 0x36u) * 0x01000193u;  /* bump on GLES2-only shader changes (0x36: default_es2.vert spot path gated on GX_AF_SPOT==1) */
     return h;
 }
 
@@ -698,8 +700,28 @@ static int sdc_supported(void) {
            getenv("PC_NO_SHADER_CACHE") == NULL;
 }
 
+/* iOS chdir()s into the read-only app bundle, so a relative "shader_cache.bin"
+ * can never be written there (binaries never persisted). Use
+ * $HOME/Documents/shader_cache.bin, matching settings.ini. */
+static const char* sdc_path(void) {
+    static char path[1024];
+    static int init = 0;
+    if (!init) {
+        init = 1;
+        snprintf(path, sizeof(path), "%s", SDC_FILE);
+#ifdef PC_IOS
+        {
+            const char* home = getenv("HOME");
+            if (home && home[0])
+                snprintf(path, sizeof(path), "%s/Documents/%s", home, SDC_FILE);
+        }
+#endif
+    }
+    return path;
+}
+
 static void sdc_write_header(void) {
-    FILE* f = fopen(SDC_FILE, "wb");
+    FILE* f = fopen(sdc_path(), "wb");
     if (!f) return;
     u32 hdr[3] = { SDC_MAGIC, SDC_VERSION, sdc_driver_hash() };
     if (fwrite(hdr, sizeof(hdr), 1, f) == 1) s_sdc_ok = 1;
@@ -709,7 +731,7 @@ static void sdc_write_header(void) {
 static void sdc_load(void) {
     if (!sdc_supported()) return;
 
-    FILE* f = fopen(SDC_FILE, "rb");
+    FILE* f = fopen(sdc_path(), "rb");
     if (!f) { sdc_write_header(); return; }
 
     u32 hdr[3];
@@ -764,7 +786,7 @@ static void sdc_append(const ShaderKey* key, GLuint prog) {
     GLenum fmt = 0;
     glGetProgramBinary(prog, len, &written, &fmt, bin);
     if (written > 0) {
-        FILE* f = fopen(SDC_FILE, "ab");
+        FILE* f = fopen(sdc_path(), "ab");
         if (f) {
             u32 meta[2] = { (u32)fmt, (u32)written };
             fwrite(key, sizeof(*key), 1, f);

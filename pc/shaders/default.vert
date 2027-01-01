@@ -49,9 +49,9 @@ void main() {
                 float diff = 1.0;
                 if (u_diff_fn == 2)      diff = max(0.0, dot(N, L));
                 else if (u_diff_fn == 1) diff = dot(N, L);
-                /* Attenuation: GX_AF_SPOT=2 */
+                /* Attenuation: GXAttnFn GX_AF_SPEC=0, GX_AF_SPOT=1, GX_AF_NONE=2 */
                 float atten = 1.0;
-                if (u_attn_fn == 2) {
+                if (u_attn_fn == 1) {
                     vec3 ld = u_light_dir[i];
                     float ld_len = length(ld);
                     if (ld_len > 0.0001) {

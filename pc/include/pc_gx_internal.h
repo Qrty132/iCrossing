@@ -70,9 +70,8 @@ typedef struct {
     float position[3];
     float normal[3];
     unsigned char color0[4];
-    unsigned char color1[4];
-    float texcoord[2][2]; /* only [0] and [1] used (two tex gen units) — was [8][2] (48 bytes wasted) */
-} PCGXVertex; /* 48 bytes (was 96) — halves VBO upload bandwidth */
+    float texcoord[2];    /* channel 0 only: emu64 emits one texcoord, texgen unit 1 derives from it in the VS */
+} PCGXVertex; /* 36 bytes (was 48, originally 96) — color1/texcoord[1] were never read by any shader */
 
 typedef struct {
     int color_a, color_b, color_c, color_d;
